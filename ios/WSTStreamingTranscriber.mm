@@ -49,6 +49,16 @@ struct WSTChunk {
   float rms;
 };
 
+// Transcript text for log messages: users' speech stays out of the system log (readable by
+// sysdiagnose and log tools) except in Debug builds. Timings are always logged.
+static NSString *LogText(NSString *text) {
+#if DEBUG
+  return text;
+#else
+  return [NSString stringWithFormat:@"<%lu chars>", (unsigned long)text.length];
+#endif
+}
+
 static double NowMs(void) {
   return CACurrentMediaTime() * 1000.0;
 }
@@ -68,6 +78,20 @@ static double NowMs(void) {
   WSTVad *_vad;
   std::atomic<bool> _running;
   std::atomic<bool> _workerBusy;
+  // Mid-speech partials are cancellable: each gets a unique run id, and _liveRunId is the one in
+  // progress (0: none). With a slow model a partial takes seconds, and the speculative run or the
+  // final would otherwise wait for text that is about to be replaced anyway
+  std::atomic<int> _runIds;
+  std::atomic<int> _liveRunId;
+  int _cancelledRunId; // _audioQueue only
+  // Live partials only update the UI: after one that took T ms, wait at least T before the next,
+  // so they use at most half the compute and finals start promptly whatever the model's speed.
+  // With a fast model partialIntervalMs is the limit
+  std::atomic<double> _nextLivePartialAt;
+  // config.audioFile: the whole file, and the timer that feeds it in real time (_audioQueue)
+  std::vector<float> _fileAudio;
+  size_t _filePos;
+  dispatch_source_t _fileTimer;
 
   // --- Segmenter state: _audioQueue only ---
   std::vector<float> _pending; // resampled audio not yet fed to the VAD
@@ -88,7 +112,21 @@ static double NowMs(void) {
   int _cachedId;
   size_t _cachedSpeechEnd;
   NSString *_cachedText;
+  NSString *_cachedLanguage;
+
+  // --- Language (same rules as Android). Detection on a second of audio is unreliable, so an
+  // utterance keeps the first language detected with confidence, and utterances detected without
+  // confidence fall back to the session's last confident language. Set at init, then _worker only
+  BOOL _autoDetect;
+  NSString *_fixedLanguage;
+  int _lockedId;
+  NSString *_lockedLanguage;
+  NSString *_sessionLanguage;
 }
+
+// Renormalised over the candidate languages
+static const float kConfidentLanguage = 0.7f;
+static const int kLockLanguageMs = 3000;
 
 - (instancetype)initWithEngine:(WSTEngine *)engine
                         worker:(dispatch_queue_t)worker
@@ -107,7 +145,19 @@ static double NowMs(void) {
                                                           DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
     _running = false;
     _workerBusy = false;
+    _runIds = 0;
+    _liveRunId = 0;
+    _cancelledRunId = 0;
+    _nextLivePartialAt = 0;
     _cachedId = -1;
+    _lockedId = -1;
+    NSString *language = config.language;
+    const BOOL fixed = language.length && ![language isEqualToString:@"auto"];
+    _autoDetect = engine.isMultilingual && !fixed && config.languages.count != 1;
+    _fixedLanguage = !engine.isMultilingual ? @"en"
+                     : fixed                ? language
+                     : config.languages.count == 1 ? config.languages[0]
+                                                   : @"en";
     _cachedText = @"";
   }
   return self;
@@ -122,6 +172,7 @@ static double NowMs(void) {
     if (errorMessage) *errorMessage = @"Could not load the VAD model";
     return NO;
   }
+  if (_config.audioFile.length) return [self startFile:errorMessage];
 
   NSError *error = nil;
   AVAudioSession *session = AVAudioSession.sharedInstance;
@@ -174,6 +225,54 @@ static double NowMs(void) {
   return YES;
 }
 
+/// Testing: feeds config.audioFile in 100 ms chunks paced by the wall clock, as a microphone would
+- (BOOL)startFile:(NSString **)errorMessage {
+  NSString *path = [_config.audioFile hasPrefix:@"file://"] ? [NSURL URLWithString:_config.audioFile].path
+                                                            : _config.audioFile;
+  if (!path.isAbsolutePath) {
+    // Relative to the app's Documents folder
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    path = [docs stringByAppendingPathComponent:path];
+  }
+  NSError *error = nil;
+  AVAudioFile *file = [[AVAudioFile alloc] initForReading:[NSURL fileURLWithPath:path]
+                                             commonFormat:AVAudioPCMFormatFloat32
+                                              interleaved:NO
+                                                    error:&error];
+  if (!file || file.processingFormat.sampleRate != kSampleRate || file.processingFormat.channelCount != 1) {
+    if (errorMessage) *errorMessage = file ? @"audioFile must be 16 kHz mono" : error.localizedDescription;
+    return NO;
+  }
+  AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat
+                                                           frameCapacity:(AVAudioFrameCount)file.length];
+  if (![file readIntoBuffer:buffer error:&error]) {
+    if (errorMessage) *errorMessage = error.localizedDescription;
+    return NO;
+  }
+  [self resetSegmenter];
+  _fileAudio.assign(buffer.floatChannelData[0], buffer.floatChannelData[0] + buffer.frameLength);
+  _filePos = 0;
+  _running = true;
+  const double t0 = CACurrentMediaTime();
+  _fileTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _audioQueue);
+  dispatch_source_set_timer(_fileTimer, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
+                            100 * NSEC_PER_MSEC, 0);
+  __weak __typeof(self) weakSelf = self;
+  dispatch_source_set_event_handler(_fileTimer, ^{
+    __typeof(self) strongSelf = weakSelf;
+    if (!strongSelf || !strongSelf->_running) return;
+    const size_t target = MIN(strongSelf->_fileAudio.size(), (size_t)((CACurrentMediaTime() - t0) * kSampleRate));
+    if (target <= strongSelf->_filePos) return;
+    std::vector<float> chunk(strongSelf->_fileAudio.begin() + strongSelf->_filePos,
+                             strongSelf->_fileAudio.begin() + target);
+    strongSelf->_filePos = target;
+    [strongSelf feed:chunk];
+    if (target == strongSelf->_fileAudio.size()) dispatch_source_cancel(strongSelf->_fileTimer);
+  });
+  dispatch_resume(_fileTimer);
+  return YES;
+}
+
 /// Runs on the real-time audio thread: convert to 16 kHz mono and hand off.
 - (void)onInputBuffer:(AVAudioPCMBuffer *)buffer {
   if (!_running) return;
@@ -223,13 +322,18 @@ static double NowMs(void) {
     return;
   }
   _running = false;
-  [NSNotificationCenter.defaultCenter removeObserver:self name:AVAudioSessionInterruptionNotification object:nil];
-  [_audioEngine.inputNode removeTapOnBus:0];
-  [_audioEngine stop];
-  _audioEngine = nil;
-  [AVAudioSession.sharedInstance setActive:NO
-                               withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
-                                     error:nil];
+  if (_fileTimer) {
+    dispatch_source_cancel(_fileTimer);
+    _fileTimer = nil;
+  } else {
+    [NSNotificationCenter.defaultCenter removeObserver:self name:AVAudioSessionInterruptionNotification object:nil];
+    [_audioEngine.inputNode removeTapOnBus:0];
+    [_audioEngine stop];
+    _audioEngine = nil;
+    [AVAudioSession.sharedInstance setActive:NO
+                                 withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+                                       error:nil];
+  }
 
   // Audio queue first (flush the trailing utterance), then drain the worker: both are serial
   dispatch_async(_audioQueue, ^{
@@ -339,18 +443,31 @@ static double NowMs(void) {
     // first utterance scored 0.1-0.5 instead of 0.6-0.95 and whole phrases were missed). Start
     // each utterance with a fresh state, but not after a max-length cut: speech is still going on
     BOOL endedOnPause = _trailingSilenceMs >= _config.endSilenceMs;
+    if (_submittedSpeechEnd != (long)_speechEnd) [self cancelLivePartial];
     [self flush:NO];
     if (endedOnPause) [_vad reset];
   } else if (_workerBusy) {
+    // Not cancelled at a speculativeSilenceMs pause: those happen mid-sentence all the time, and
+    // cancelling there wasted 68 s of 267 s of compute in a 5-minute session (Android, "small").
+    // Only the end of the utterance cancels (above)
     return;
   } else if (!_inSpeech && _trailingSilenceMs >= _config.speculativeSilenceMs &&
              _speechMs >= _config.minSpeechMs && _submittedSpeechEnd != (long)_speechEnd) {
     // Speech probably ended: transcribe now instead of waiting out endSilenceMs
-    [self submit:[self trimmedEnd] isFinal:NO];
+    [self submit:[self trimmedEnd] isFinal:NO live:NO];
   } else if (_config.livePartials && _inSpeech && !_engine.inBackground &&
-             NowMs() - _lastPartialAt >= _config.partialIntervalMs) {
+             NowMs() - _lastPartialAt >= _config.partialIntervalMs && NowMs() >= _nextLivePartialAt) {
     // Partials only update the UI: skip them in the background, where runs are on the CPU
-    [self submit:_audio.size() isFinal:NO];
+    [self submit:_audio.size() isFinal:NO live:YES];
+  }
+}
+
+- (void)cancelLivePartial {
+  const int runId = _liveRunId;
+  if (runId != 0 && runId != _cancelledRunId) {
+    _cancelledRunId = runId;
+    [_engine abortRun:runId];
+    NSLog(@"[WhisperStt] #%d cancelled the partial in progress: speech ended", _segmentId);
   }
 }
 
@@ -399,11 +516,11 @@ static double NowMs(void) {
       _carrySpeechMs = _speechMs;
       _chunksSinceCarry = 0;
     }
-    if (_config.livePartials) _onTranscript(_segmentId, @"", YES, 0, 0);
+    if (_config.livePartials) _onTranscript(_segmentId, @"", YES, 0, 0, _fixedLanguage);
     return;
   }
   const size_t end = [self trimmedEnd];
-  [self submit:end isFinal:YES];
+  [self submit:end isFinal:YES live:NO];
   if (!force) {
     // The pause after the last detected speech can hold speech the VAD scored low (e.g. the next
     // phrase starting while a short utterance waited out maxHoldSilenceMs). Don't discard it:
@@ -419,7 +536,36 @@ static double NowMs(void) {
   }
 }
 
-- (void)submit:(size_t)end isFinal:(BOOL)isFinal {
+/// _worker only
+- (NSString *)languageFor:(int)segmentId samples:(const std::vector<float> &)samples live:(BOOL)live {
+  if (!_autoDetect) return _fixedLanguage;
+  if (_lockedId == segmentId) return _lockedLanguage;
+  // A guess on less than kLockLanguageMs can't lock and is often wrong, and each costs an encoder
+  // pass: mid-speech partials that short show the session's language instead. Speculative runs
+  // and finals always detect
+  if (live && _sessionLanguage && samples.size() < (size_t)kLockLanguageMs * kSampleRate / 1000) {
+    return _sessionLanguage;
+  }
+  float probability = 0;
+  NSString *guess = [_engine detectLanguage:samples.data()
+                                      count:(int)samples.size()
+                                 candidates:_config.languages
+                                probability:&probability];
+  if (!guess) return _sessionLanguage ?: (_config.languages.firstObject ?: @"en");
+  if (probability < kConfidentLanguage) return _sessionLanguage ?: guess;
+  // An early partial can be confidently wrong: only a longer stretch decides for the utterance
+  // (and the session). On 33 FLEURS clips (7 languages), 7 of 21 confident guesses on 1.5 s of
+  // speech were wrong, 1 of 30 on 3 s
+  if (samples.size() >= (size_t)kLockLanguageMs * kSampleRate / 1000) {
+    _lockedId = segmentId;
+    _lockedLanguage = guess;
+    _sessionLanguage = guess;
+  }
+  return guess;
+}
+
+/// `live`: a partial during speech, cancelled once speech ends (see _liveRunId)
+- (void)submit:(size_t)end isFinal:(BOOL)isFinal live:(BOOL)live {
   _lastPartialAt = NowMs();
   _submittedSpeechEnd = (long)_speechEnd;
   end = MAX((size_t)1, MIN(end, _audio.size()));
@@ -431,19 +577,33 @@ static double NowMs(void) {
   _workerBusy = true;
   dispatch_async(_worker, ^{
     self->_workerBusy = true;
+    const int runId = live ? ++self->_runIds : 0;
+    self->_liveRunId = runId;
+    const double startedAt = NowMs();
     // A partial that already covered every speech chunk is as good as a fresh run
     BOOL reuse = isFinal && self->_cachedId == segmentId && self->_cachedSpeechEnd >= speechEnd;
+    NSString *language = reuse ? self->_cachedLanguage : [self languageFor:segmentId samples:*samples live:live];
     NSString *text = reuse ? self->_cachedText : [self->_engine transcribe:samples->data()
                                                                                count:(int)samples->size()
-                                                                              prompt:self->_config.prompt];
+                                                                              prompt:self->_config.prompt
+                                                                            language:language
+                                                                               runId:runId];
+    self->_liveRunId = 0;
+    if (!text) {
+      NSLog(@"[WhisperStt] #%d partial cancelled after %.0fms", segmentId, NowMs() - queuedAt);
+      self->_workerBusy = false;
+      return;
+    }
+    if (live) self->_nextLivePartialAt = NowMs() + (NowMs() - startedAt);
     self->_cachedId = segmentId;
     self->_cachedSpeechEnd = speechEnd;
     self->_cachedText = text;
+    self->_cachedLanguage = language;
     int audioMs = (int)(samples->size() * 1000 / kSampleRate);
     double latency = NowMs() - queuedAt;
-    NSLog(@"[WhisperStt] #%d %@ audio=%dms latency=%.0fms: %@", segmentId,
-          !isFinal ? @"partial" : (reuse ? @"final(reused)" : @"final"), audioMs, latency, text);
-    self->_onTranscript(segmentId, text, isFinal, audioMs, latency);
+    NSLog(@"[WhisperStt] #%d %@ audio=%dms latency=%.0fms lang=%@: %@", segmentId,
+          !isFinal ? @"partial" : (reuse ? @"final(reused)" : @"final"), audioMs, latency, language, LogText(text));
+    self->_onTranscript(segmentId, text, isFinal, audioMs, latency, language);
     self->_workerBusy = false;
   });
 }

@@ -11,11 +11,16 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ActivityCompat
+import com.whisperstt.LogText
 import com.whisperstt.vad.SileroVad
 import com.whisperstt.whisperengine.IWhisperEngine
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Continuous transcription: mic -> Silero VAD -> utterance segments -> Whisper.
@@ -48,15 +53,31 @@ class StreamingTranscriber(
         // Start transcribing this soon after speech stops; reused as the final if no more speech comes
         val speculativeSilenceMs: Int = 200,
         val prompt: String? = null,           // vocabulary hint passed to every whisper run
+        val language: String? = null,         // Whisper code or "auto"; null = the model's default
+        val languages: List<String>? = null,  // with "auto": the languages to choose from (null = all)
+        // Testing: stream this 16 kHz mono 16-bit WAV in real time instead of the microphone.
+        // Relative paths are under the app's external files dir (adb can push there)
+        val audioFile: String? = null,
     )
 
     interface Listener {
-        fun onTranscript(segmentId: Int, text: String, isFinal: Boolean, audioMs: Int, latencyMs: Long)
+        // `language`: Whisper code the text was transcribed as
+        fun onTranscript(segmentId: Int, text: String, isFinal: Boolean, audioMs: Int, latencyMs: Long, language: String)
         fun onError(message: String)
     }
 
     private val running = AtomicBoolean(false)
     private val workerBusy = AtomicBoolean(false)
+    // Mid-speech partials are cancellable: each gets a unique run id, and liveRunId is the one in
+    // progress (0: none). With a slow model a partial takes seconds, and the speculative run or
+    // the final would otherwise wait for text that is about to be replaced anyway
+    private val runIds = AtomicInteger(0)
+    @Volatile private var liveRunId = 0
+    // Live partials only update the UI: after one that took T ms, wait at least T before the next,
+    // so they use at most half the CPU and finals start promptly whatever the model's speed. With
+    // a fast model partialIntervalMs is the limit; with "small" on a Dimensity 7200 (runs of
+    // 1-4 s) partials back to back kept the cores ~86% busy and finals queued behind them
+    @Volatile private var nextLivePartialAt = 0L
     private var audioThread: Thread? = null
 
     fun start() {
@@ -76,6 +97,7 @@ class StreamingTranscriber(
     @SuppressLint("MissingPermission")
     private fun audioLoop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+        config.audioFile?.let { return fileLoop(it) }
         if (ActivityCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
@@ -121,6 +143,66 @@ class StreamingTranscriber(
             record.release()
             vad.close()
         }
+    }
+
+    /** Testing: feeds a WAV file in 100 ms steps paced by the wall clock, as a microphone would. */
+    private fun fileLoop(path: String) {
+        val vad = SileroVad(context)
+        try {
+            val file = path.removePrefix("file://").let {
+                if (it.startsWith("/")) File(it) else File(context.getExternalFilesDir(null), it)
+            }
+            val samples = readWav16kMono(file)
+            val chunk = SileroVad.CHUNK_SIZE
+            val frame = FloatArray(chunk)
+            val seg = Segmenter()
+            val t0 = SystemClock.elapsedRealtime()
+            var pos = 0
+            while (running.get() && pos + chunk <= samples.size) {
+                val available = ((SystemClock.elapsedRealtime() - t0) * SAMPLE_RATE / 1000).toInt()
+                if (pos + chunk > available) {
+                    Thread.sleep(100)
+                    continue
+                }
+                System.arraycopy(samples, pos, frame, 0, chunk)
+                pos += chunk
+                seg.push(frame, vad.process(frame))
+                if (seg.consumeVadReset()) vad.reset()
+            }
+            // Like a microphone that keeps running: wait for stop()
+            while (running.get()) Thread.sleep(50)
+            seg.flush(force = true)
+        } catch (e: Exception) {
+            Log.e(TAG, "File loop failed", e)
+            listener.onError(e.message ?: e.toString())
+        } finally {
+            vad.close()
+        }
+    }
+
+    private fun readWav16kMono(file: File): FloatArray {
+        val bytes = file.readBytes()
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        require(String(bytes, 0, 4) == "RIFF" && String(bytes, 8, 4) == "WAVE") { "Not a WAV file: $file" }
+        var offset = 12
+        var channels = 0
+        var rate = 0
+        var bits = 0
+        while (offset + 8 <= bytes.size) {
+            val id = String(bytes, offset, 4)
+            val size = buf.getInt(offset + 4)
+            if (id == "fmt ") {
+                channels = buf.getShort(offset + 10).toInt()
+                rate = buf.getInt(offset + 12)
+                bits = buf.getShort(offset + 22).toInt()
+            } else if (id == "data") {
+                require(channels == 1 && rate == SAMPLE_RATE && bits == 16) { "audioFile must be 16 kHz mono 16-bit" }
+                val n = minOf(size, bytes.size - offset - 8) / 2
+                return FloatArray(n) { buf.getShort(offset + 8 + it * 2) / 32768f }
+            }
+            offset += 8 + size + (size and 1)
+        }
+        throw IllegalArgumentException("No audio data in $file")
     }
 
     /** Runs on the audio thread. Turns per-chunk VAD probabilities into utterances. */
@@ -226,8 +308,12 @@ class StreamingTranscriber(
                 utteranceMs >= config.maxUtteranceMs
             if (ended) {
                 vadResetPending = trailingSilenceMs >= config.endSilenceMs
+                if (submittedSpeechEnd != speechEnd) cancelLivePartial()
                 flush(force = false)
             } else if (workerBusy.get()) {
+                // Not cancelled at a speculativeSilenceMs pause: those happen mid-sentence all the
+                // time, and cancelling there wasted 68 s of 267 s of compute in a 5-minute session
+                // ("small", Dimensity 7200). Only the end of the utterance cancels (above)
                 return
             } else if (!inSpeech && trailingSilenceMs >= config.speculativeSilenceMs &&
                 speechMs >= config.minSpeechMs && submittedSpeechEnd != speechEnd
@@ -235,16 +321,29 @@ class StreamingTranscriber(
                 // Speech probably ended: transcribe now instead of waiting out endSilenceMs
                 submitted(trimmedEnd(), isFinal = false)
             } else if (config.livePartials && inSpeech &&
-                SystemClock.elapsedRealtime() - lastPartialAt >= config.partialIntervalMs
+                SystemClock.elapsedRealtime() - lastPartialAt >= config.partialIntervalMs &&
+                SystemClock.elapsedRealtime() >= nextLivePartialAt
             ) {
-                submitted(length, isFinal = false)
+                submitted(length, isFinal = false, live = true)
             }
         }
 
-        private fun submitted(end: Int, isFinal: Boolean) {
+        // `live`: a partial during speech, cancelled once speech ends (see liveRunId)
+        private fun submitted(end: Int, isFinal: Boolean, live: Boolean = false) {
             lastPartialAt = SystemClock.elapsedRealtime()
             submittedSpeechEnd = speechEnd
-            submit(segmentId, audio.copyOf(end.coerceIn(1, length)), isFinal, speechEnd)
+            submit(segmentId, audio.copyOf(end.coerceIn(1, length)), isFinal, speechEnd, live)
+        }
+
+        private var cancelledRunId = 0
+
+        private fun cancelLivePartial() {
+            val runId = liveRunId
+            if (runId != 0 && runId != cancelledRunId) {
+                cancelledRunId = runId
+                engine.abort(runId)
+                Log.d(TAG, "#$segmentId cancelled the partial in progress: speech ended")
+            }
         }
 
         // Keep ~300ms of the trailing pause; Whisper doesn't need the rest
@@ -264,7 +363,7 @@ class StreamingTranscriber(
                     carrySpeechMs = speechMs
                     chunksSinceCarry = 0
                 }
-                if (config.livePartials) listener.onTranscript(segmentId, "", true, 0, 0)
+                if (config.livePartials) listener.onTranscript(segmentId, "", true, 0, 0, fixedLanguage)
                 return
             }
             val end = trimmedEnd()
@@ -303,28 +402,82 @@ class StreamingTranscriber(
     private var cachedId = -1
     private var cachedSpeechEnd = -1
     private var cachedText = ""
+    private var cachedLanguage = ""
 
-    private fun submit(segmentId: Int, samples: FloatArray, isFinal: Boolean, speechEnd: Int) {
+    // Language detection state, touched only on the worker thread. Detection on a second of audio
+    // is unreliable, so an utterance keeps the first language detected with confidence, and
+    // utterances detected without confidence fall back to the session's last confident language
+    private val autoDetect = engine.isMultilingual && (config.language == null || config.language == "auto") &&
+        config.languages?.size != 1
+    private val fixedLanguage = when {
+        !engine.isMultilingual -> "en"
+        config.language != null && config.language != "auto" -> config.language
+        else -> config.languages?.singleOrNull() ?: "en"
+    }
+    private var lockedId = -1
+    private var lockedLanguage = ""
+    private var sessionLanguage: String? = null
+
+    private fun languageFor(segmentId: Int, samples: FloatArray, live: Boolean): String {
+        if (!autoDetect) return fixedLanguage
+        if (lockedId == segmentId) return lockedLanguage
+        // A guess on less than LOCK_LANGUAGE_MS can't lock and is often wrong, and each costs an
+        // encoder pass (~0.6 s with "small" on a Dimensity 7200): mid-speech partials that short
+        // show the session's language instead. Speculative runs and finals always detect
+        val session = sessionLanguage
+        if (live && session != null && samples.size < LOCK_LANGUAGE_MS * SAMPLE_RATE / 1000) return session
+        val guess = engine.detectLanguage(samples, config.languages)
+            ?: return sessionLanguage ?: config.languages?.firstOrNull() ?: "en"
+        if (guess.probability < CONFIDENT_LANGUAGE) return sessionLanguage ?: guess.language
+        // An early partial can be confidently wrong: only a longer stretch decides for the
+        // utterance (and the session). On 33 FLEURS clips (7 languages), 7 of 21 confident
+        // guesses on 1.5 s of speech were wrong, 1 of 30 on 3 s
+        if (samples.size >= LOCK_LANGUAGE_MS * SAMPLE_RATE / 1000) {
+            lockedId = segmentId
+            lockedLanguage = guess.language
+            sessionLanguage = guess.language
+        }
+        return guess.language
+    }
+
+    private fun submit(segmentId: Int, samples: FloatArray, isFinal: Boolean, speechEnd: Int, live: Boolean) {
         val queuedAt = SystemClock.elapsedRealtime()
         workerBusy.set(true)
         worker.execute {
             workerBusy.set(true)
+            val runId = if (live) runIds.incrementAndGet() else 0
+            liveRunId = runId
+            val startedAt = SystemClock.elapsedRealtime()
             try {
                 // A partial that already covered every speech chunk is as good as a fresh run
                 val reuse = isFinal && cachedId == segmentId && cachedSpeechEnd >= speechEnd
-                val text = if (reuse) cachedText else engine.transcribeSamples(samples, config.prompt).trim()
+                val language = if (reuse) cachedLanguage else languageFor(segmentId, samples, live)
+                val text = if (reuse) {
+                    cachedText
+                } else {
+                    engine.transcribeSamples(samples, config.prompt, language, runId)?.trim() ?: run {
+                        Log.i(TAG, "#$segmentId partial cancelled after ${SystemClock.elapsedRealtime() - queuedAt}ms")
+                        return@execute
+                    }
+                }
+                if (live) {
+                    val now = SystemClock.elapsedRealtime()
+                    nextLivePartialAt = now + (now - startedAt)
+                }
                 cachedId = segmentId
                 cachedSpeechEnd = speechEnd
                 cachedText = text
+                cachedLanguage = language
                 val latency = SystemClock.elapsedRealtime() - queuedAt
                 val audioMs = samples.size * 1000 / SAMPLE_RATE
                 val kind = if (!isFinal) "partial" else if (reuse) "final(reused)" else "final"
-                Log.i(TAG, "#$segmentId $kind audio=${audioMs}ms latency=${latency}ms: $text")
-                listener.onTranscript(segmentId, text, isFinal, audioMs, latency)
+                Log.i(TAG, "#$segmentId $kind audio=${audioMs}ms latency=${latency}ms lang=$language: ${LogText.of(text)}")
+                listener.onTranscript(segmentId, text, isFinal, audioMs, latency, language)
             } catch (e: Exception) {
                 Log.e(TAG, "Transcription failed", e)
                 listener.onError(e.message ?: e.toString())
             } finally {
+                liveRunId = 0
                 workerBusy.set(false)
             }
         }
@@ -332,6 +485,9 @@ class StreamingTranscriber(
 
     companion object {
         private const val TAG = "StreamingTranscriber"
+        // Renormalised over the candidate languages
+        private const val CONFIDENT_LANGUAGE = 0.7f
+        private const val LOCK_LANGUAGE_MS = 3000
         // How far before speech onset to look for weak speech, and what counts as weak
         private const val LOOK_BACK_MS = 5000
         private const val LOOK_BACK_GAP_MS = 1500

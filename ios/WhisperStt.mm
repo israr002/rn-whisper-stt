@@ -147,7 +147,8 @@ RCT_EXPORT_MODULE()
     reject(@"E_ALREADY_RECORDING", @"Already recording", nil);
     return;
   }
-  if (AVAudioSession.sharedInstance.recordPermission != AVAudioSessionRecordPermissionGranted) {
+  NSString *audioFile = options.audioFile();
+  if (!audioFile.length && AVAudioSession.sharedInstance.recordPermission != AVAudioSessionRecordPermissionGranted) {
     reject(@"E_PERMISSION", @"Microphone permission not granted", nil);
     return;
   }
@@ -168,6 +169,36 @@ RCT_EXPORT_MODULE()
   if (options.partialIntervalMs()) config.partialIntervalMs = (int)*options.partialIntervalMs();
   NSString *prompt = [options.prompt() stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
   if (prompt.length) config.prompt = prompt;
+  // `language` may be "auto"; `languages` (the candidates for detection) must be real codes
+  NSString *language = [options.language() stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+  NSMutableArray<NSString *> *candidates = [NSMutableArray new];
+  if (options.languages()) {
+    auto list = *options.languages();
+    for (size_t i = 0; i < list.size(); i++) {
+      NSString *code = [list[i] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+      if (code.length && ![candidates containsObject:code]) [candidates addObject:code];
+    }
+  }
+  NSMutableArray<NSString *> *unknown = [NSMutableArray new];
+  if (language.length && ![WSTEngine supportsLanguage:language]) [unknown addObject:language];
+  for (NSString *code in candidates) {
+    if ([code isEqualToString:@"auto"] || ![WSTEngine supportsLanguage:code]) [unknown addObject:code];
+  }
+  if (unknown.count) {
+    reject(@"E_RECORDING", [NSString stringWithFormat:@"Unknown language '%@'. Use Whisper codes such as \"en\", \"de\" or \"hi\" (\"auto\" only as `language`)", unknown[0]], nil);
+    return;
+  }
+  NSMutableArray<NSString *> *codes = [candidates mutableCopy];
+  if (language.length) [codes insertObject:language atIndex:0];
+  for (NSString *code in codes) {
+    if (![code isEqualToString:@"en"] && ![code isEqualToString:@"auto"] && !_engine.isMultilingual) {
+      reject(@"E_MODEL", [NSString stringWithFormat:@"The loaded model is English-only. Load a multilingual model (\"tiny\", \"base\" or \"small\") to use language '%@'", code], nil);
+      return;
+    }
+  }
+  if (language.length) config.language = language;
+  if (candidates.count) config.languages = candidates;
+  if (audioFile.length) config.audioFile = audioFile;
   // foregroundService / notification*: Android only. On iOS, background recording needs the app's
   // UIBackgroundModes to include "audio".
 
@@ -180,8 +211,8 @@ RCT_EXPORT_MODULE()
               worker:_worker
         vadModelPath:vadPath
               config:config
-        onTranscript:^(int segmentId, NSString *text, BOOL isFinal, int audioMs, double latencyMs) {
-          [weakSelf onTranscript:segmentId text:text isFinal:isFinal audioMs:audioMs latencyMs:latencyMs];
+        onTranscript:^(int segmentId, NSString *text, BOOL isFinal, int audioMs, double latencyMs, NSString *lang) {
+          [weakSelf onTranscript:segmentId text:text isFinal:isFinal audioMs:audioMs latencyMs:latencyMs language:lang];
         }
              onError:^(NSString *message) {
                [weakSelf emit:kEventError body:@{@"code" : @"E_RECORDING", @"message" : message}];
@@ -196,7 +227,12 @@ RCT_EXPORT_MODULE()
   resolve(nil);
 }
 
-- (void)onTranscript:(int)segmentId text:(NSString *)text isFinal:(BOOL)isFinal audioMs:(int)audioMs latencyMs:(double)latencyMs {
+- (void)onTranscript:(int)segmentId
+                text:(NSString *)text
+             isFinal:(BOOL)isFinal
+             audioMs:(int)audioMs
+           latencyMs:(double)latencyMs
+            language:(NSString *)language {
   if (isFinal) {
     @synchronized(_finalSegments) {
       _finalSegments[@(segmentId)] = text;
@@ -209,6 +245,7 @@ RCT_EXPORT_MODULE()
           @"isFinal" : @(isFinal),
           @"audioMs" : @(audioMs),
           @"latencyMs" : @(latencyMs),
+          @"language" : language,
         }];
 }
 
