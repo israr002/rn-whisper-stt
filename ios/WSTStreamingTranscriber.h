@@ -19,9 +19,15 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) int partialIntervalMs;    // 600
 @property (nonatomic) int speculativeSilenceMs; // 200: transcribe this soon after speech stops
 @property (nonatomic, copy, nullable) NSString *prompt; // vocabulary hint passed to every run
+@property (nonatomic, copy, nullable) NSString *language; // Whisper code or "auto"; nil = model default
+@property (nonatomic, copy, nullable) NSArray<NSString *> *languages; // with "auto": the candidates (nil = all)
+/// Testing: stream this 16 kHz mono WAV in real time instead of the microphone
+@property (nonatomic, copy, nullable) NSString *audioFile;
 @end
 
-typedef void (^WSTTranscriptHandler)(int segmentId, NSString *text, BOOL isFinal, int audioMs, double latencyMs);
+/// `language`: Whisper code the text was transcribed as
+typedef void (^WSTTranscriptHandler)(int segmentId, NSString *text, BOOL isFinal, int audioMs, double latencyMs,
+                                     NSString *language);
 typedef void (^WSTErrorHandler)(NSString *message);
 
 /// Continuous transcription: mic -> Silero VAD -> utterance segments -> whisper.cpp.

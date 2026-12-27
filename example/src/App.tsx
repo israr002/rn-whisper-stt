@@ -31,8 +31,15 @@ type Segment = {
   isFinal: boolean;
 };
 
-// base.en (~82 MB) handles names and accents much better than tiny.en (~44 MB)
-const MODEL = 'base.en';
+// English uses the English-only model (faster, more accurate for English); other languages need
+// a multilingual one. Each model (~82 MB) downloads the first time its mode is picked.
+const MODES = [
+  { label: 'English', model: 'base.en', language: 'en' },
+  { label: 'Spanish', model: 'base', language: 'es' },
+  { label: 'Hindi', model: 'base', language: 'hi' },
+  { label: 'Hindi (small, 264 MB)', model: 'small', language: 'hi' },
+  { label: 'Auto-detect', model: 'base', language: 'auto' },
+] as const;
 
 async function requestPermissions(): Promise<boolean> {
   const mic = await requestMicrophonePermission();
@@ -50,29 +57,45 @@ function App(): React.JSX.Element {
   const [ready, setReady] = useState(false);
   const [recording, setRecording] = useState(false);
   const [segments, setSegments] = useState<Segment[]>([]);
+  // Test hook: iOS launch argument `-modeIndex 4` starts in that mode
+  const [modeIndex, setModeIndex] = useState(() =>
+    Platform.OS === 'ios' ? Number(Settings.get('modeIndex')) || 0 : 0
+  );
+  const mode = MODES[modeIndex]!;
   const session = useRef(0);
   const scroll = useRef<ScrollView>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    setReady(false);
+    setStatus('Preparing model…');
     (async () => {
       try {
         // Downloads once, then loads from app storage
-        await downloadModel(MODEL, (e) =>
+        await downloadModel(mode.model, (e) =>
           setStatus(
             e.progress >= 0
               ? `Downloading model… ${Math.round(e.progress * 100)}%`
               : 'Downloading model…'
           )
         );
+        if (cancelled) {
+          return;
+        }
         setStatus('Loading model…');
-        await init({ model: MODEL });
-        setStatus('');
-        setReady(true);
+        await init({ model: mode.model });
+        if (!cancelled) {
+          setStatus('');
+          setReady(true);
+        }
       } catch (e: any) {
         setStatus(`Failed: ${e.message}`);
       }
     })();
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [mode.model]);
 
   useEffect(() => {
     const sub = addTranscriptListener((e) => {
@@ -117,7 +140,7 @@ function App(): React.JSX.Element {
     session.current += 1;
     setRecording(true);
     requestPermissions()
-      .then(() => startRecording())
+      .then(() => startRecording({ language: mode.language }))
       .then(
         () =>
           new Promise<void>((resolve) => setTimeout(resolve, seconds * 1000))
@@ -129,6 +152,8 @@ function App(): React.JSX.Element {
         setStatus(`Failed: ${e.message}`);
       })
       .finally(() => setRecording(false));
+    // Runs once per model load; the language is fixed by the launch arguments
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready]);
 
   const toggleRecording = async () => {
@@ -150,7 +175,7 @@ function App(): React.JSX.Element {
     setRecording(true);
     try {
       // Optional: startRecording({ prompt: 'Israr Khan, Zerodha' }) nudges Whisper towards names it may misspell
-      await startRecording();
+      await startRecording({ language: mode.language });
     } catch (e: any) {
       setRecording(false);
       setStatus(`Failed: ${e.message}`);
@@ -175,6 +200,14 @@ function App(): React.JSX.Element {
             )}
           </TouchableOpacity>
           {status ? <Text style={styles.status}>{status}</Text> : null}
+          <TouchableOpacity
+            disabled={recording}
+            onPress={() => setModeIndex((i) => (i + 1) % MODES.length)}
+          >
+            <Text style={styles.mode}>
+              Language: {mode.label} (tap to change)
+            </Text>
+          </TouchableOpacity>
         </View>
         {/* One running transcript: utterances flow on as sentences, each recording is a paragraph */}
         <ScrollView
@@ -242,6 +275,11 @@ const styles = StyleSheet.create({
   status: {
     marginTop: 12,
     color: 'gray',
+    fontSize: 14,
+  },
+  mode: {
+    marginTop: 12,
+    color: 'teal',
     fontSize: 14,
   },
   stopIcon: {
