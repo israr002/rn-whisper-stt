@@ -49,6 +49,8 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
           })
         }
         promise.resolve(file.absolutePath)
+      } catch (e: DownloadCancelledException) {
+        promise.reject(E_CANCELLED, "Download cancelled", e)
       } catch (e: Exception) {
         Log.e(LOG_TAG, "Download failed", e)
         promise.reject(E_DOWNLOAD, e.message ?: "Download failed", e)
@@ -56,11 +58,17 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  // Not on the downloads executor: the download it cancels is running there
+  override fun cancelDownload(fileName: String, promise: Promise) {
+    promise.resolve(models.cancel(fileName))
+  }
+
   override fun getModelPath(fileName: String, promise: Promise) {
     downloads.execute { promise.resolve(models.find(fileName)?.absolutePath) }
   }
 
   override fun deleteModel(fileName: String, promise: Promise) {
+    models.cancel(fileName)
     downloads.execute {
       models.delete(fileName)
       promise.resolve(null)
@@ -250,6 +258,7 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
     const val E_NOT_INITIALIZED = "E_NOT_INITIALIZED"
     const val E_MODEL = "E_MODEL"
     const val E_DOWNLOAD = "E_DOWNLOAD"
+    const val E_CANCELLED = "E_CANCELLED"
     const val E_PERMISSION = "E_PERMISSION"
     const val E_ALREADY_RECORDING = "E_ALREADY_RECORDING"
     const val E_RECORDING = "E_RECORDING"

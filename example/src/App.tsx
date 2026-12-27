@@ -15,6 +15,8 @@ import {
 import {
   addErrorListener,
   addTranscriptListener,
+  cancelDownload,
+  deleteModel,
   downloadModel,
   init,
   requestMicrophonePermission,
@@ -55,6 +57,9 @@ async function requestPermissions(): Promise<boolean> {
 function App(): React.JSX.Element {
   const [status, setStatus] = useState('Preparing model…');
   const [ready, setReady] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [recording, setRecording] = useState(false);
   const [segments, setSegments] = useState<Segment[]>([]);
   // Test hook: iOS launch argument `-modeIndex 4` starts in that mode
@@ -68,17 +73,29 @@ function App(): React.JSX.Element {
   useEffect(() => {
     let cancelled = false;
     setReady(false);
+    setFailed(false);
     setStatus('Preparing model…');
     (async () => {
       try {
-        // Downloads once, then loads from app storage
-        await downloadModel(mode.model, (e) =>
+        // Test hook: iOS launch argument `-freshDownload 1` deletes the model first, to test downloads
+        if (
+          attempt === 0 &&
+          Platform.OS === 'ios' &&
+          Settings.get('freshDownload')
+        ) {
+          await deleteModel(mode.model);
+        }
+        // Downloads once, then loads from app storage. A dropped connection is retried and
+        // continues where it stopped.
+        await downloadModel(mode.model, (e) => {
+          setDownloading(true);
           setStatus(
             e.progress >= 0
-              ? `Downloading model… ${Math.round(e.progress * 100)}%`
+              ? `Downloading model… ${Math.round(e.progress * 100)}% (${Math.round(e.bytesWritten / 1e6)} of ${Math.round(e.totalBytes / 1e6)} MB)`
               : 'Downloading model…'
-          )
-        );
+          );
+        });
+        setDownloading(false);
         if (cancelled) {
           return;
         }
@@ -89,13 +106,19 @@ function App(): React.JSX.Element {
           setReady(true);
         }
       } catch (e: any) {
-        setStatus(`Failed: ${e.message}`);
+        setDownloading(false);
+        setFailed(true);
+        setStatus(
+          e.code === 'E_CANCELLED'
+            ? 'Download cancelled'
+            : `Failed: ${e.message}`
+        );
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [mode.model]);
+  }, [mode.model, attempt]);
 
   useEffect(() => {
     const sub = addTranscriptListener((e) => {
@@ -200,6 +223,15 @@ function App(): React.JSX.Element {
             )}
           </TouchableOpacity>
           {status ? <Text style={styles.status}>{status}</Text> : null}
+          {downloading ? (
+            <TouchableOpacity onPress={() => cancelDownload(mode.model)}>
+              <Text style={styles.mode}>Cancel download</Text>
+            </TouchableOpacity>
+          ) : failed ? (
+            <TouchableOpacity onPress={() => setAttempt((n) => n + 1)}>
+              <Text style={styles.mode}>Retry</Text>
+            </TouchableOpacity>
+          ) : null}
           <TouchableOpacity
             disabled={recording}
             onPress={() => setModeIndex((i) => (i + 1) % MODES.length)}

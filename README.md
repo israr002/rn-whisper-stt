@@ -94,9 +94,10 @@ See [`example/src/App.tsx`](example/src/App.tsx) for a complete app.
 
 | Function | Description |
 |---|---|
-| `downloadModel(model?, onProgress?)` | Downloads a model once and resolves with its path. Does nothing if it's already downloaded. |
+| `downloadModel(model?, onProgress?)` | Downloads a model once and resolves with its path. Does nothing if it's already downloaded. If the connection drops it retries and continues where it stopped; see [Models](#models). |
+| `cancelDownload(model)` | Cancels a running download: `downloadModel()` rejects with `E_CANCELLED`, and the partial file is deleted. |
 | `getModelPath(model?)` | Path of a downloaded model, or `null`. |
-| `deleteModel(model)` | Deletes a downloaded model. |
+| `deleteModel(model)` | Deletes a downloaded model (and cancels a download of it in progress). |
 | `init({ model?, modelPath? })` | Loads a registry model (default `tiny.en`) or your own ggml file. |
 | `isInitialized()` | Whether a model is loaded. |
 | `release()` | Frees the model. |
@@ -165,7 +166,7 @@ Three sentences per language, so these are rough figures. Android phones get the
 
 ### Error codes
 
-`E_UNSUPPORTED`, `E_NOT_INITIALIZED`, `E_MODEL`, `E_DOWNLOAD`, `E_PERMISSION`, `E_ALREADY_RECORDING`, `E_RECORDING`. Promises reject with these as `error.code`.
+`E_UNSUPPORTED`, `E_NOT_INITIALIZED`, `E_MODEL`, `E_DOWNLOAD`, `E_CANCELLED`, `E_PERMISSION`, `E_ALREADY_RECORDING`, `E_RECORDING`. Promises reject with these as `error.code`.
 
 ## Models
 
@@ -175,7 +176,11 @@ Three sentences per language, so these are rough figures. Android phones get the
 | `base.en` | 82 MB | Noticeably better with names and accents, and fewer repetition glitches. On iPhones (Metal) it runs about as fast as `tiny.en`; on Android CPUs ~1.5–2× slower. |
 | `tiny` / `base` / `small` | 44 / 82 / 264 MB | Multilingual (99 languages), see [Languages](#languages). Slightly worse at English than the `.en` model of the same size. |
 
-All are 8-bit (q8_0) ggml models from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp). Models are downloaded at runtime when you call `downloadModel()` (nothing is downloaded automatically) and kept in app storage, excluded from iCloud backup. To use your own ggml file (another size, or one bundled with your app), pass `init({ modelPath })`.
+All are 8-bit (q8_0) ggml models from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp). Models are downloaded at runtime when you call `downloadModel()` (nothing is downloaded automatically) and kept in app storage, excluded from iCloud backup. `onProgress` gets `{ bytesWritten, totalBytes, progress }` for a progress bar; the example app shows one with a cancel button.
+
+If the connection drops (a timeout, Wi-Fi lost, airplane mode), the download retries and continues from the bytes it already has. After about 30 s without progress it gives up with `E_DOWNLOAD`, but keeps what it downloaded: calling `downloadModel()` again continues from there.
+
+To use your own ggml file (another size, or one bundled with your app), pass `init({ modelPath })`.
 
 ## Background recording
 

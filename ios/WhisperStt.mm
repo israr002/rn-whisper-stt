@@ -80,13 +80,17 @@ RCT_EXPORT_MODULE()
                     @"progress" : @(total > 0 ? (double)written / total : -1),
                   }];
       }
-      completion:^(NSString *path, NSString *error) {
+      completion:^(NSString *path, NSString *code, NSString *message) {
         if (path) {
           resolve(path);
         } else {
-          reject(@"E_DOWNLOAD", error ?: @"Download failed", nil);
+          reject(code ?: @"E_DOWNLOAD", message ?: @"Download failed", nil);
         }
       }];
+}
+
+- (void)cancelDownload:(NSString *)fileName resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  resolve(@([_models cancelFileName:fileName]));
 }
 
 - (void)getModelPath:(NSString *)fileName resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
