@@ -122,6 +122,7 @@ export type WhisperSttErrorCode =
   | 'E_NOT_INITIALIZED'
   | 'E_MODEL'
   | 'E_DOWNLOAD'
+  | 'E_CANCELLED'
   | 'E_PERMISSION'
   | 'E_ALREADY_RECORDING'
   | 'E_RECORDING';
@@ -137,9 +138,11 @@ const EVENTS = {
 function native(): Spec {
   if (!NativeWhisperStt) {
     const error = new Error(
-      Platform.OS === 'ios'
-        ? 'react-native-whisper-stt: iOS is not supported yet.'
-        : "react-native-whisper-stt: native module not found. Rebuild the app after installing (it doesn't work in Expo Go)."
+      'react-native-whisper-stt: native module not found. ' +
+        (Platform.OS === 'ios'
+          ? 'Run `pod install` in ios/ and rebuild the app.'
+          : 'Rebuild the app after installing.') +
+        " It needs the New Architecture and doesn't work in Expo Go (use a development build)."
     ) as Error & { code: WhisperSttErrorCode };
     error.code = 'E_UNSUPPORTED';
     throw error;
@@ -163,6 +166,10 @@ export function getModelPath(
 /**
  * Downloads a model once and caches it in app storage (no-op if already present).
  * Resolves with the model's absolute path.
+ *
+ * If the connection drops, it retries and continues from the bytes already downloaded; it gives
+ * up after about 30 s without progress (E_DOWNLOAD). The partial file is kept, so calling it
+ * again continues where it stopped. Calling it again while it's running joins that download.
  */
 export async function downloadModel(
   model: ModelName = 'tiny.en',
@@ -187,8 +194,17 @@ export async function downloadModel(
   }
 }
 
+/** Deletes a downloaded model, and cancels and discards a download of it in progress. */
 export function deleteModel(model: ModelName): Promise<void> {
   return native().deleteModel(MODELS[model].fileName);
+}
+
+/**
+ * Cancels a running `downloadModel()` of this model: that promise rejects with `E_CANCELLED`, and
+ * the partial download is discarded. Resolves with whether a download was running.
+ */
+export function cancelDownload(model: ModelName): Promise<boolean> {
+  return native().cancelDownload(MODELS[model].fileName);
 }
 
 /**

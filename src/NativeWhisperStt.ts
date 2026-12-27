@@ -6,6 +6,8 @@ export interface Spec extends TurboModule {
   /** Absolute path of a previously downloaded model, or null. */
   getModelPath(fileName: string): Promise<string | null>;
   deleteModel(fileName: string): Promise<void>;
+  /** Cancels a running download of `fileName`; resolves false if it wasn't downloading. */
+  cancelDownload(fileName: string): Promise<boolean>;
 
   // Not init/release: those selectors are reserved by Objective-C memory management
   /** Loads a ggml model from an absolute path and warms it up. */
