@@ -7,7 +7,8 @@ import NativeWhisperStt, { type Spec } from './NativeWhisperStt';
 
 /**
  * whisper.cpp ggml models (MIT, https://huggingface.co/ggerganov/whisper.cpp).
- * English-only models are faster and more accurate for English.
+ * The `.en` models only know English and are faster and more accurate for it. The others are
+ * multilingual (99 languages): pick one of those to use the `language` recording option.
  */
 export const MODELS = {
   'tiny.en': {
@@ -19,6 +20,21 @@ export const MODELS = {
     fileName: 'ggml-base.en-q8_0.bin',
     url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q8_0.bin',
     sizeBytes: 81_781_811,
+  },
+  'tiny': {
+    fileName: 'ggml-tiny-q8_0.bin',
+    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q8_0.bin',
+    sizeBytes: 43_537_433,
+  },
+  'base': {
+    fileName: 'ggml-base-q8_0.bin',
+    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q8_0.bin',
+    sizeBytes: 81_768_585,
+  },
+  'small': {
+    fileName: 'ggml-small-q8_0.bin',
+    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q8_0.bin',
+    sizeBytes: 264_464_607,
   },
 } as const;
 
@@ -48,6 +64,29 @@ export type RecordingOptions = {
    */
   prompt?: string;
   /**
+   * Spoken language as a Whisper code ("en", "de", "hi", "ja", ...), or "auto" to detect it.
+   * Needs a multilingual model ("tiny", "base" or "small") for anything but "en". Hindi needs
+   * "small": "tiny" and "base" write it in Latin or Urdu script instead of Devanagari.
+   * Default: "en" with a `.en` model, "auto" with a multilingual one.
+   *
+   * Detection runs once per utterance (a separate encoder pass, so "auto" costs a little more
+   * than a fixed language). Each utterance keeps the first language detected with confidence;
+   * short utterances that can't be told apart reuse the last confident language.
+   */
+  language?: string;
+  /**
+   * With `language: "auto"`: the languages to choose from, e.g. ["en", "de"]. Strongly
+   * recommended when you know them: across all 99 languages, detection on a second or two of
+   * speech often picks a wrong but similar-sounding one. A single entry fixes the language.
+   */
+  languages?: string[];
+  /**
+   * Testing and benchmarks: stream this 16 kHz mono 16-bit WAV through the pipeline in real time
+   * instead of the microphone (no microphone permission needed). Absolute path, file:// URL, or a
+   * relative path: under Documents on iOS, under the app's external files dir on Android.
+   */
+  audioFile?: string;
+  /**
    * Android: run a microphone foreground service so transcription continues with the app
    * in the background or the screen off. Default true
    */
@@ -66,6 +105,8 @@ export type TranscriptEvent = {
   audioMs: number;
   /** Time from the end of the utterance (or partial snapshot) to the result */
   latencyMs: number;
+  /** Whisper code of the language the text was transcribed as (detected with "auto") */
+  language: string;
 };
 
 export type DownloadProgressEvent = {
@@ -158,8 +199,10 @@ export async function init(
   options: { model?: ModelName; modelPath?: string } = {}
 ): Promise<void> {
   let path = options.modelPath;
+  loadedModel = undefined;
   if (!path) {
     const model = options.model ?? 'tiny.en';
+    loadedModel = model;
     path = (await native().getModelPath(MODELS[model].fileName)) ?? undefined;
     if (!path) {
       const error = new Error(
@@ -170,6 +213,32 @@ export async function init(
     }
   }
   return native().loadModel(path);
+}
+
+/** Registry model passed to the last init() (undefined for a custom modelPath) */
+let loadedModel: ModelName | undefined;
+let warnedHindi = false;
+
+/**
+ * "tiny" and "base" can't write Hindi: in testing (15 FLEURS clips) base wrote 0% of it in
+ * Devanagari, about 100% of characters wrong, and no token filter fixed that; "small" wrote all of
+ * it in Devanagari with ~27% of characters wrong. Warn once rather than fail.
+ */
+function warnIfWeakHindi(options: RecordingOptions) {
+  const hindi =
+    options.language === 'hi' || (options.languages?.includes('hi') ?? false);
+  if (
+    warnedHindi ||
+    !hindi ||
+    (loadedModel !== 'tiny' && loadedModel !== 'base')
+  ) {
+    return;
+  }
+  warnedHindi = true;
+  console.warn(
+    `[react-native-whisper-stt] Hindi with the '${loadedModel}' model comes out in Latin or ` +
+      `Urdu script and is mostly wrong. Use the 'small' model for Hindi.`
+  );
 }
 
 export function isInitialized(): boolean {
@@ -186,6 +255,7 @@ export function release(): Promise<void> {
  * addTranscriptListener. Requires microphone permission: see requestMicrophonePermission().
  */
 export function startRecording(options: RecordingOptions = {}): Promise<void> {
+  warnIfWeakHindi(options);
   return native().startRecording(options);
 }
 

@@ -95,10 +95,23 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
   override fun startRecording(options: ReadableMap, promise: Promise) {
     if (!engine.isInitialized) return promise.reject(E_NOT_INITIALIZED, "Call init() before startRecording()")
     if (transcriber != null) return promise.reject(E_ALREADY_RECORDING, "Already recording")
-    if (ContextCompat.checkSelfPermission(reactApplicationContext, Manifest.permission.RECORD_AUDIO)
+    val audioFile = options.string("audioFile")?.takeIf { it.isNotBlank() }
+    if (audioFile == null && ContextCompat.checkSelfPermission(reactApplicationContext, Manifest.permission.RECORD_AUDIO)
       != PackageManager.PERMISSION_GRANTED
     ) {
       return promise.reject(E_PERMISSION, "RECORD_AUDIO permission not granted")
+    }
+
+    // `language` may be "auto"; `languages` (the candidates for detection) must be real codes
+    val language = languageOption(options)
+    val candidates = languagesOption(options).orEmpty()
+    val unknown = listOfNotNull(language).filterNot { engine.supportsLanguage(it) } +
+      candidates.filter { it == "auto" || !engine.supportsLanguage(it) }
+    unknown.firstOrNull()?.let {
+      return promise.reject(E_RECORDING, "Unknown language '$it'. Use Whisper codes such as \"en\", \"de\" or \"hi\" (\"auto\" only as `language`)")
+    }
+    (listOfNotNull(language) + candidates).firstOrNull { it != "en" && it != "auto" && !engine.isMultilingual }?.let {
+      return promise.reject(E_MODEL, "The loaded model is English-only. Load a multilingual model (\"tiny\", \"base\" or \"small\") to use language '$it'")
     }
 
     usingService = options.bool("foregroundService") ?: true
@@ -159,7 +172,7 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
   override fun removeListeners(count: Double) {}
 
   private val listener = object : StreamingTranscriber.Listener {
-    override fun onTranscript(segmentId: Int, text: String, isFinal: Boolean, audioMs: Int, latencyMs: Long) {
+    override fun onTranscript(segmentId: Int, text: String, isFinal: Boolean, audioMs: Int, latencyMs: Long, language: String) {
       if (isFinal) synchronized(finalSegments) { finalSegments[segmentId] = text }
       emit(EVENT_TRANSCRIPT, Arguments.createMap().apply {
         putInt("id", segmentId)
@@ -167,6 +180,7 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
         putBoolean("isFinal", isFinal)
         putInt("audioMs", audioMs)
         putDouble("latencyMs", latencyMs.toDouble())
+        putString("language", language)
       })
     }
 
@@ -190,7 +204,19 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
       livePartials = o.bool("livePartials") ?: d.livePartials,
       partialIntervalMs = o.number("partialIntervalMs")?.toInt() ?: d.partialIntervalMs,
       prompt = o.string("prompt")?.takeIf { it.isNotBlank() },
+      language = languageOption(o),
+      languages = languagesOption(o),
+      audioFile = o.string("audioFile")?.takeIf { it.isNotBlank() },
     )
+  }
+
+  private fun languageOption(o: ReadableMap): String? = o.string("language")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+
+  private fun languagesOption(o: ReadableMap): List<String>? {
+    if (!o.hasKey("languages") || o.isNull("languages")) return null
+    val array = o.getArray("languages") ?: return null
+    return (0 until array.size()).mapNotNull { array.getString(it)?.trim()?.lowercase()?.takeIf { s -> s.isNotEmpty() } }
+      .distinct().takeIf { it.isNotEmpty() }
   }
 
   private fun ReadableMap.number(key: String): Double? = if (hasKey(key) && !isNull(key)) getDouble(key) else null

@@ -9,15 +9,23 @@ if (NOT EXISTS ${WHISPER_CPP_DIR}/CMakeLists.txt)
     message(FATAL_ERROR "whisper.cpp not found at ${WHISPER_CPP_DIR}. Run: git submodule update --init")
 endif ()
 
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
-set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
-set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+set(WHISPER_OPTIONS
+    -DBUILD_SHARED_LIBS=OFF
+    -DWHISPER_BUILD_EXAMPLES=OFF
+    -DWHISPER_BUILD_TESTS=OFF
+    -DWHISPER_BUILD_SERVER=OFF
+    -DGGML_NATIVE=OFF
+    -DGGML_OPENMP=OFF)
+
+# libwhisperstt: baseline build that runs on every CPU of its ABI. On arm64 that means plain
+# ARMv8.0 (Cortex-A53/A72/A73: Snapdragon 625/636/660, many Helio chips), which has no
+# dot-product or fp16 arithmetic instructions.
+foreach (opt ${WHISPER_OPTIONS})
+    string(REGEX MATCH "^-D([^=]+)=(.*)$" _ ${opt})
+    set(${CMAKE_MATCH_1} ${CMAKE_MATCH_2} CACHE BOOL "" FORCE)
+endforeach ()
 if (ANDROID_ABI STREQUAL "arm64-v8a")
-    # dotprod + fp16 are available on every Cortex-A55/A75 and newer core
-    set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
+    set(GGML_CPU_ARM_ARCH "armv8-a" CACHE STRING "" FORCE)
 endif ()
 add_subdirectory(${WHISPER_CPP_DIR} whisper.cpp)
 
@@ -31,3 +39,40 @@ foreach (t whisper ggml ggml-base ggml-cpu)
         target_compile_options(${t} PRIVATE -O3)
     endif ()
 endforeach ()
+
+# libwhisperstt_fp16 (arm64 only): the same code with dot-product + fp16 arithmetic, which every
+# Cortex-A55/A75 and newer core has. WhisperCppEngine loads it only when /proc/cpuinfo lists
+# asimddp and asimdhp on every core; executing these instructions elsewhere is a SIGILL.
+# whisper.cpp's targets can't be added twice to one project, so this copy is a separate build.
+if (ANDROID_ABI STREQUAL "arm64-v8a")
+    include(ExternalProject)
+    set(FP16_DIR ${CMAKE_CURRENT_BINARY_DIR}/whisper-fp16)
+    set(FP16_LIBS
+        ${FP16_DIR}/whisper.cpp/src/libwhisper.a
+        ${FP16_DIR}/whisper.cpp/ggml/src/libggml.a
+        ${FP16_DIR}/whisper.cpp/ggml/src/libggml-cpu.a
+        ${FP16_DIR}/whisper.cpp/ggml/src/libggml-base.a)
+    ExternalProject_Add(whisper_fp16_build
+        SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/whisper-fp16
+        BINARY_DIR ${FP16_DIR}
+        CMAKE_ARGS
+            -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
+            -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
+            -DANDROID_ABI=${ANDROID_ABI}
+            -DANDROID_PLATFORM=${ANDROID_PLATFORM}
+            -DANDROID_STL=${ANDROID_STL}
+            -DCMAKE_BUILD_TYPE=Release
+            -DWHISPER_CPP_DIR=${WHISPER_CPP_DIR}
+            ${WHISPER_OPTIONS}
+            -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16
+        BUILD_BYPRODUCTS ${FP16_LIBS}
+        INSTALL_COMMAND "")
+
+    add_library(whisperstt_fp16 SHARED src/main/cpp/whispercppJNI.cpp)
+    add_dependencies(whisperstt_fp16 whisper_fp16_build)
+    target_include_directories(whisperstt_fp16 PRIVATE
+        ${WHISPER_CPP_DIR}/include ${WHISPER_CPP_DIR}/ggml/include)
+    target_compile_options(whisperstt_fp16 PRIVATE -O3)
+    target_link_libraries(whisperstt_fp16 android log
+        -Wl,--start-group ${FP16_LIBS} -Wl,--end-group m dl)
+endif ()

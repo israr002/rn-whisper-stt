@@ -23,6 +23,9 @@ export interface Spec extends TurboModule {
     livePartials?: boolean;
     partialIntervalMs?: number;
     prompt?: string;
+    language?: string;
+    languages?: string[];
+    audioFile?: string;
     foregroundService?: boolean;
     notificationTitle?: string;
     notificationText?: string;

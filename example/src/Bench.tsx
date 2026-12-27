@@ -1,0 +1,126 @@
+import { useEffect, useState } from 'react';
+import {
+  Platform,
+  SafeAreaView,
+  Settings,
+  StyleSheet,
+  Text,
+} from 'react-native';
+import {
+  addTranscriptListener,
+  downloadModel,
+  init,
+  startRecording,
+  stopRecording,
+} from 'react-native-whisper-stt';
+
+export type BenchParams = {
+  file?: string;
+  seconds?: number;
+  model?: string;
+  /** Comma-separated candidate languages, e.g. "de,hi,es"; omit for English only */
+  languages?: string;
+};
+
+/** iOS: NSUserDefaults `benchResult`. Android: logcat lines "BENCH_RESULT <i>/<n> <chunk>" */
+function report(result: object) {
+  const json = JSON.stringify(result);
+  if (Platform.OS === 'ios') {
+    Settings.set({ benchResult: json });
+    return;
+  }
+  const size = 2000;
+  const n = Math.ceil(json.length / size);
+  for (let i = 0; i < n; i++) {
+    console.log(
+      `BENCH_RESULT ${i + 1}/${n} ${json.slice(i * size, (i + 1) * size)}`
+    );
+  }
+}
+
+/**
+ * Benchmark: streams a 16 kHz mono WAV through the live pipeline in real time and records when
+ * each result arrives. The file is relative to Documents (iOS) or the app's external files dir
+ * (Android). Started from index.js: iOS launch arguments
+ * `-bench 1 -benchFile session.wav -benchSeconds 192 [-benchModel base.en] [-benchLanguages de,hi]`,
+ * or on Android the deep link whispersttbench://run?file=session.wav&seconds=192[&model=base&languages=de,hi]
+ */
+export default function Bench(params: BenchParams) {
+  const [status, setStatus] = useState('Starting benchmark…');
+
+  useEffect(() => {
+    (async () => {
+      const file = params.file || 'session.wav';
+      const seconds = params.seconds || 60;
+      const model = (params.model || 'base.en') as 'base.en';
+      const languages = params.languages
+        ? params.languages.split(',').filter(Boolean)
+        : undefined;
+      try {
+        setStatus(`Downloading ${model}…`);
+        await downloadModel(model);
+        const loadStart = Date.now();
+        await init({ model });
+        const loadMs = Date.now() - loadStart;
+
+        const finals: object[] = [];
+        let partials = 0;
+        let t0 = 0;
+        const sub = addTranscriptListener((e) => {
+          const t = Date.now() - t0;
+          if (!e.isFinal) {
+            partials += 1;
+            return;
+          }
+          if (e.text) {
+            finals.push({
+              t,
+              text: e.text,
+              audioMs: e.audioMs,
+              latencyMs: e.latencyMs,
+              language: e.language,
+            });
+          }
+        });
+        setStatus(`Streaming ${file} for ${seconds}s…`);
+        t0 = Date.now();
+        await startRecording({
+          audioFile: file,
+          foregroundService: false,
+          ...(languages ? { language: 'auto', languages } : {}),
+        });
+        await new Promise<void>((r) => setTimeout(r, seconds * 1000));
+        const stopStart = Date.now();
+        await stopRecording();
+        const stopMs = Date.now() - stopStart;
+        sub.remove();
+
+        const result = {
+          lib: 'react-native-whisper-stt',
+          model,
+          languages,
+          loadMs,
+          stopMs,
+          partials,
+          finals,
+        };
+        report(result);
+        setStatus(`Done: ${finals.length} finals, ${partials} partials`);
+      } catch (e: any) {
+        report({ error: String(e?.message ?? e) });
+        setStatus(`Failed: ${e?.message ?? e}`);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <SafeAreaView style={styles.center}>
+      <Text>{status}</Text>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+});
