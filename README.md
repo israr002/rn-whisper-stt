@@ -104,13 +104,15 @@ See [`example/src/App.tsx`](example/src/App.tsx) for a complete app.
 | `startRecording(options?)` | Starts continuous transcription. Needs microphone permission. |
 | `stopRecording()` | Stops, waits for the last utterance and resolves with the full transcript. |
 | `isRecording()` | Whether a recording session is active. |
-| `addTranscriptListener(cb)` | `{ id, text, isFinal, audioMs, latencyMs }` per partial/final. |
+| `addTranscriptListener(cb)` | `{ id, text, isFinal, audioMs, latencyMs, language }` per partial/final. |
 | `addErrorListener(cb)` | `{ code, message }` for errors during recording. |
 
 ### Recording options
 
 | Option | Default | Description |
 |---|---|---|
+| `language` | `"en"` / `"auto"` | Spoken language as a Whisper code (`"de"`, `"hi"`, `"ja"`, ...) or `"auto"`. Default `"en"` with a `.en` model, `"auto"` with a multilingual one. See [Languages](#languages). |
+| `languages` | all | With `"auto"`: the languages to choose from, e.g. `["en", "de"]`. |
 | `prompt` | none | Vocabulary hint: names and terms you expect, e.g. `"Israr Khan, Zerodha, Kubernetes"`. See below. |
 | `endSilenceMs` | `700` | Pause that ends an utterance. Lower gives faster finals but more fragmented sentences. |
 | `livePartials` | `true` | Emit partial results while someone is speaking. |
@@ -121,6 +123,7 @@ See [`example/src/App.tsx`](example/src/App.tsx) for a complete app.
 | `maxUtteranceMs` | `20000` | Forced cut for very long monologues. |
 | `foregroundService` | `true` | Android: keep transcribing in the background / screen off. (iOS: see [Background recording](#background-recording).) |
 | `notificationTitle` / `notificationText` | `"Transcribing"` / `"Listening and transcribing on device"` | Android: text of the foreground-service notification. |
+| `audioFile` | none | Transcribe a 16 kHz mono 16-bit WAV file instead of the microphone. It is fed in real time, as if spoken, so a 1-minute file takes a minute: meant for tests and demos. A relative path is resolved in the app's Documents folder (iOS) or external files folder (Android); absolute paths and `file://` URLs also work. No microphone permission is needed. |
 
 ### Vocabulary hint (`prompt`)
 
@@ -132,6 +135,34 @@ await startRecording({ prompt: 'Israr Khan, Zerodha, Kubernetes' });
 
 Whisper treats the prompt as text that came just before the audio, so it nudges spelling without forcing it. Keep it short (a few names or terms, comma-separated): long prompts slow each run down and can make Whisper repeat prompt words.
 
+### Languages
+
+The `.en` models only know English. For other languages, download a multilingual model (`tiny`, `base` or `small`) and pass `language`:
+
+```ts
+await downloadModel('base');
+await init({ model: 'base' });
+
+await startRecording({ language: 'de' }); // known language: fastest and most accurate
+await startRecording({ language: 'auto', languages: ['en', 'de'] }); // speakers switch between these
+```
+
+With `"auto"`, each utterance is detected separately, so a conversation can switch languages between sentences, and every transcript event says which language it was transcribed as (`language`). Detection is one extra encoder pass per utterance. On a second or two of speech it can confuse similar-sounding languages, so:
+
+- Pass `languages` whenever you know which ones to expect. Detection then only chooses among those.
+- When an utterance is too short to tell, the library reuses the last language it detected with confidence.
+
+**Hindi needs `small`.** `tiny` and `base` write Hindi in Latin or Urdu script instead of Devanagari, and most of it is wrong; the library logs a warning if you ask for Hindi with them. On 15 FLEURS test sentences, `base` got about 100% of characters wrong, while `small` wrote everything in Devanagari with about 27% of characters wrong. With `small`, the library also blocks Urdu-script output for Hindi.
+
+Measured on an iPhone 13 Pro (21 real-speech sentences, the language switching every sentence between German, Hindi, Spanish, French, Arabic, Chinese and English, `languages` set to those 7):
+
+| Model | Language detected correctly | Characters wrong | Final text after speech ends (median) |
+|---|---|---|---|
+| `base` | 20 / 21 | Spanish 2%, German 4%, English 4%, Chinese 10%, French 11%, Arabic 13%, Hindi unusable | 0.8 s |
+| `small` | 21 / 21 | German 1%, Spanish 2%, English 3%, French 6%, Arabic 9%, Chinese 12%, Hindi 37% | 1.2 s |
+
+Three sentences per language, so these are rough figures. Android phones get the same accuracy at lower speed; see [Performance](#performance).
+
 ### Error codes
 
 `E_UNSUPPORTED`, `E_NOT_INITIALIZED`, `E_MODEL`, `E_DOWNLOAD`, `E_PERMISSION`, `E_ALREADY_RECORDING`, `E_RECORDING`. Promises reject with these as `error.code`.
@@ -140,10 +171,11 @@ Whisper treats the prompt as text that came just before the audio, so it nudges 
 
 | Model | Size | Notes |
 |---|---|---|
-| `tiny.en` (default) | 44 MB | Fastest. Good for most live transcription on Android. |
+| `tiny.en` (default) | 44 MB | Fastest. Good for most live transcription on Android, and the one to use on older phones. |
 | `base.en` | 82 MB | Noticeably better with names and accents, and fewer repetition glitches. On iPhones (Metal) it runs about as fast as `tiny.en`; on Android CPUs ~1.5–2× slower. |
+| `tiny` / `base` / `small` | 44 / 82 / 264 MB | Multilingual (99 languages), see [Languages](#languages). Slightly worse at English than the `.en` model of the same size. |
 
-Both are 8-bit (q8_0) ggml models from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp). Models are downloaded at runtime when you call `downloadModel()` (nothing is downloaded automatically) and kept in app storage, excluded from iCloud backup. To use your own ggml file (another size, a multilingual model, or one bundled with your app), pass `init({ modelPath })`.
+All are 8-bit (q8_0) ggml models from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp). Models are downloaded at runtime when you call `downloadModel()` (nothing is downloaded automatically) and kept in app storage, excluded from iCloud backup. To use your own ggml file (another size, or one bundled with your app), pass `init({ modelPath })`.
 
 ## Background recording
 
@@ -161,14 +193,48 @@ Some manufacturers (for example vivo) confine background apps to the slow CPU co
 
 ## Performance
 
-| | iPhone 13 Pro, `base.en` | vivo V2231 (Dimensity 7200), `tiny.en` |
-|---|---|---|
-| Whisper run per utterance | ~90–190 ms (Metal) | ~100–400 ms (CPU) |
-| Same, app in background | ~80–290 ms (CPU, measured with `tiny.en`) | ~100–400 ms |
-| Final text after the speaker stops | ~0–0.2 s | ~0–0.5 s |
-| Model load + warm-up | ~0.4 s | ~0.2 s |
+Final text after the speaker stops, measured on three phones with the same recordings. The English test is 18 sentences from LibriSpeech (3 minutes); the 7-language test is 21 sentences (5 minutes) switching language every sentence, spoken back to back with no breaks, which is harder than a real conversation.
+
+| | iPhone 13 Pro | vivo V2231 (Dimensity 7200, 2023) | Redmi Note 5 Pro (Snapdragon 636, 2018) |
+|---|---|---|---|
+| English, `tiny.en` | | | 2.4 s (max 4.6 s) |
+| English, `base.en` | 0.4 s (max 0.8 s) | 0.9 s (max 4.1 s) | 4.0 s (max 7.4 s) |
+| 7 languages, `tiny` | | | 4.3 s (max 9.0 s) |
+| 7 languages, `base` | 0.8 s | | 5.6 s (max 18 s) |
+| 7 languages, `small` | 1.2 s (max 2.6 s) | 3.9 s (max 9.5 s) | |
+
+Medians unless marked. English accuracy was the same on every phone (10.5% of words wrong with `base.en`, and with `tiny.en` on the same set); only the speed differs. On the multilingual test, `small` got 10% of characters wrong on both the iPhone and the vivo.
+
+**Choosing a model:**
+
+- **iPhones** (Metal GPU): `base.en` costs about the same as `tiny.en`; for other languages, `small` is fast enough for live use.
+- **Mid-range Android** (like the vivo above): `tiny.en` or `base.en` for English. `small` works for other languages but the final text lags 3–4 s.
+- **Older Android** (Snapdragon 6xx class, around 2018): `tiny.en` for English. For other languages `tiny` is the usable choice, and it falls behind on long stretches of speech without pauses.
 
 On iOS, the first launch after installing compiles the Metal shaders (~10 s on an iPhone 13 Pro, cached by iOS afterwards). The library starts this as soon as the module loads, so it normally finishes while the model downloads. If the model is already on the device, the first `init()` waits for whatever is left of the compile.
+
+On Android, arm64 apps contain two builds of whisper.cpp (about 1.9 MB more): one using the dot-product and fp16 instructions of newer CPUs (Cortex-A55/A75 and later), and a plain ARMv8.0 one for older chips such as the Snapdragon 625, 636 and 660. The library picks one at startup from the CPU's reported features.
+
+On slow phones the library also skips work it can't afford. It measures each phone's speed, and when a retry after a repetition glitch would take more than 3 s it cuts the repeated text instead; Whisper's re-decoding of low-confidence text is skipped the same way. On the Redmi this kept one bad sentence from delaying the ones after it (its slowest pass went from 22 s to 10 s).
+
+## Troubleshooting
+
+**iOS build fails with `call to consteval function 'fmt::basic_format_string...'`.** React Native 0.78's bundled `fmt` doesn't compile with Xcode 16.3 and newer. This affects any React Native 0.78 app, not only this library. Build that one pod as C++17 by adding to the `post_install` block in `ios/Podfile`, then run `pod install` again:
+
+```ruby
+installer.pods_project.targets.each do |target|
+  next unless target.name == 'fmt'
+  target.build_configurations.each do |config|
+    config.build_settings['CLANG_CXX_LANGUAGE_STANDARD'] = 'c++17'
+  end
+end
+```
+
+**iOS app crashes at launch with `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`.** Apps built with the iOS 27 SDK must use the scene lifecycle, and older React Native templates (such as 0.78's) don't. Add a `SceneDelegate` and a `UIApplicationSceneManifest` entry in `Info.plist`; the example app's [`AppDelegate.swift`](example/ios/WhisperSttExample/AppDelegate.swift) and [`Info.plist`](example/ios/WhisperSttExample/Info.plist) show the change.
+
+**Transcripts show as `<N chars>` in the logs.** The library keeps users' speech out of the system log. To see the text while debugging: on Android run `adb shell setprop log.tag.WhisperStt DEBUG` (and `INFO` to turn it off again); on iOS it is shown in Debug builds.
+
+**Final text arrives late on an older Android phone.** Use `tiny.en` for English; see [Choosing a model](#performance). With the screen off, some manufacturers (for example Xiaomi's MIUI) limit background apps to two slow cores, so keep the screen on for the fastest results.
 
 ## Contributing
 
