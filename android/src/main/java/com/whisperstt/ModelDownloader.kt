@@ -61,6 +61,8 @@ class ModelDownloader(context: Context) {
         dir.mkdirs()
         val job = Job()
         active[fileName] = job
+        val startedAt = SystemClock.elapsedRealtime()
+        Log.i(TAG, "Downloading $fileName" + if (part.length() > 0) " (continuing from ${part.length()} bytes)" else "")
         try {
             var stalled = 0
             while (true) {
@@ -88,8 +90,10 @@ class ModelDownloader(context: Context) {
                 throw IOException("Downloaded file is not a ggml model")
             }
             if (!part.renameTo(target)) throw IOException("Could not move model into place")
+            Log.i(TAG, "Downloaded $fileName: ${target.length()} bytes in ${SystemClock.elapsedRealtime() - startedAt} ms")
             return target
         } catch (e: DownloadCancelledException) {
+            Log.i(TAG, "Download of $fileName cancelled")
             part.delete()
             throw e
         } finally {
@@ -113,6 +117,7 @@ class ModelDownloader(context: Context) {
             val total: Long
             when (val code = conn.responseCode) {
                 HttpURLConnection.HTTP_PARTIAL -> {
+                    Log.i(TAG, "Server continued $url from $existing bytes")
                     append = true
                     // "bytes 1000-2999/3000"
                     total = conn.getHeaderField("Content-Range")?.substringAfterLast('/')?.toLongOrNull()

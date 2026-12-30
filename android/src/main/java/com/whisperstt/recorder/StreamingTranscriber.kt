@@ -5,8 +5,11 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
@@ -14,7 +17,12 @@ import androidx.core.app.ActivityCompat
 import com.whisperstt.LogText
 import com.whisperstt.vad.SileroVad
 import com.whisperstt.whisperengine.IWhisperEngine
+import java.io.BufferedInputStream
+import java.io.Closeable
+import java.io.DataInputStream
+import java.io.EOFException
 import java.io.File
+import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ExecutorService
@@ -64,6 +72,9 @@ class StreamingTranscriber(
         // `language`: Whisper code the text was transcribed as
         fun onTranscript(segmentId: Int, text: String, isFinal: Boolean, audioMs: Int, latencyMs: Long, language: String)
         fun onError(message: String)
+        // "interrupted": the system silenced our microphone (a call, or another app with capture
+        // priority); "resumed" when audio comes back
+        fun onStateChange(state: String)
     }
 
     private val running = AtomicBoolean(false)
@@ -94,6 +105,32 @@ class StreamingTranscriber(
         worker.submit {}.get(60, TimeUnit.SECONDS)
     }
 
+    /**
+     * Whisper labels music or noise with symbols such as "♪ ♪" (suppress_nst only removes the
+     * bracketed tags). Text without a letter or digit is treated as noise, like an empty result.
+     */
+    private fun dropNonSpeech(text: String): String = if (text.none(Char::isLetterOrDigit)) "" else text
+
+    /**
+     * Android 10+: when a call or a higher-priority app takes the microphone, AudioRecord keeps
+     * delivering silence rather than failing. The recording callback says when that starts and ends.
+     */
+    private fun watchSilencing(record: AudioRecord): AudioManager.AudioRecordingCallback? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val callback = object : AudioManager.AudioRecordingCallback() {
+            private var silenced = false
+            override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                val mine = configs.firstOrNull { it.clientAudioSessionId == record.audioSessionId } ?: return
+                if (mine.isClientSilenced == silenced) return
+                silenced = mine.isClientSilenced
+                Log.i(TAG, "Microphone ${if (silenced) "silenced" else "restored"} by the system")
+                listener.onStateChange(if (silenced) "interrupted" else "resumed")
+            }
+        }
+        record.registerAudioRecordingCallback(context.mainExecutor, callback)
+        return callback
+    }
+
     @SuppressLint("MissingPermission")
     private fun audioLoop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -116,11 +153,19 @@ class StreamingTranscriber(
             maxOf(minBuf, chunk * 2 * 8)
         )
         val vad = SileroVad(context)
+        val silenceCallback = watchSilencing(record)
         try {
             record.startRecording()
             val pcm = ShortArray(chunk)
             val frame = FloatArray(chunk)
             val seg = Segmenter()
+            // Audio received vs wall time: if the process is frozen or the CPU sleeps (some OEMs do
+            // this to foreground services with the screen off), AudioRecord's small buffer
+            // overflows and that audio is gone. Logged so such losses are visible.
+            val startedAt = SystemClock.elapsedRealtime()
+            var receivedSamples = 0L
+            var lastFrameAt = startedAt
+            var lastHeartbeat = startedAt
 
             while (running.get()) {
                 var read = 0
@@ -130,6 +175,16 @@ class StreamingTranscriber(
                     read += n
                 }
                 if (read < chunk) break
+                val now = SystemClock.elapsedRealtime()
+                receivedSamples += chunk
+                if (now - lastFrameAt > AUDIO_GAP_MS) Log.w(TAG, "Audio gap: no microphone audio for ${now - lastFrameAt}ms")
+                lastFrameAt = now
+                if (now - lastHeartbeat >= HEARTBEAT_MS) {
+                    lastHeartbeat = now
+                    val wallMs = now - startedAt
+                    val audioMs = receivedSamples * 1000 / SAMPLE_RATE
+                    Log.i(TAG, "Audio heartbeat: wall=${wallMs}ms audio=${audioMs}ms lost=${(wallMs - audioMs).coerceAtLeast(0)}ms")
+                }
                 for (i in 0 until chunk) frame[i] = pcm[i] / 32768f
                 seg.push(frame, vad.process(frame))
                 if (seg.consumeVadReset()) vad.reset()
@@ -139,6 +194,9 @@ class StreamingTranscriber(
             Log.e(TAG, "Audio loop failed", e)
             listener.onError(e.message ?: e.toString())
         } finally {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && silenceCallback != null) {
+                record.unregisterAudioRecordingCallback(silenceCallback)
+            }
             runCatching { record.stop() }
             record.release()
             vad.close()
@@ -152,22 +210,24 @@ class StreamingTranscriber(
             val file = path.removePrefix("file://").let {
                 if (it.startsWith("/")) File(it) else File(context.getExternalFilesDir(null), it)
             }
-            val samples = readWav16kMono(file)
             val chunk = SileroVad.CHUNK_SIZE
             val frame = FloatArray(chunk)
             val seg = Segmenter()
-            val t0 = SystemClock.elapsedRealtime()
-            var pos = 0
-            while (running.get() && pos + chunk <= samples.size) {
-                val available = ((SystemClock.elapsedRealtime() - t0) * SAMPLE_RATE / 1000).toInt()
-                if (pos + chunk > available) {
-                    Thread.sleep(100)
-                    continue
+            // Streamed, not loaded: an hour of 16 kHz audio is 230 MB as floats, past the heap limit
+            WavStream(file).use { wav ->
+                val t0 = SystemClock.elapsedRealtime()
+                var fed = 0L
+                while (running.get()) {
+                    val available = (SystemClock.elapsedRealtime() - t0) * SAMPLE_RATE / 1000
+                    if (fed + chunk > available) {
+                        Thread.sleep(100)
+                        continue
+                    }
+                    if (!wav.read(frame)) break
+                    fed += chunk
+                    seg.push(frame, vad.process(frame))
+                    if (seg.consumeVadReset()) vad.reset()
                 }
-                System.arraycopy(samples, pos, frame, 0, chunk)
-                pos += chunk
-                seg.push(frame, vad.process(frame))
-                if (seg.consumeVadReset()) vad.reset()
             }
             // Like a microphone that keeps running: wait for stop()
             while (running.get()) Thread.sleep(50)
@@ -180,29 +240,81 @@ class StreamingTranscriber(
         }
     }
 
-    private fun readWav16kMono(file: File): FloatArray {
-        val bytes = file.readBytes()
-        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        require(String(bytes, 0, 4) == "RIFF" && String(bytes, 8, 4) == "WAVE") { "Not a WAV file: $file" }
-        var offset = 12
-        var channels = 0
-        var rate = 0
-        var bits = 0
-        while (offset + 8 <= bytes.size) {
-            val id = String(bytes, offset, 4)
-            val size = buf.getInt(offset + 4)
-            if (id == "fmt ") {
-                channels = buf.getShort(offset + 10).toInt()
-                rate = buf.getInt(offset + 12)
-                bits = buf.getShort(offset + 22).toInt()
-            } else if (id == "data") {
-                require(channels == 1 && rate == SAMPLE_RATE && bits == 16) { "audioFile must be 16 kHz mono 16-bit" }
-                val n = minOf(size, bytes.size - offset - 8) / 2
-                return FloatArray(n) { buf.getShort(offset + 8 + it * 2) / 32768f }
+    /** Reads a 16 kHz mono 16-bit WAV's samples a frame at a time, so file length costs no memory. */
+    private class WavStream(file: File) : Closeable {
+        private val input = DataInputStream(BufferedInputStream(FileInputStream(file), 64 * 1024))
+        private var remaining = 0L // bytes of sample data left (a truncated file ends at EOF instead)
+        private var bytes = ByteArray(0)
+
+        init {
+            try {
+                val riff = ByteArray(12).also { input.readFully(it) }
+                require(ascii(riff, 0) == "RIFF" && ascii(riff, 8) == "WAVE") { "Not a WAV file: $file" }
+                var channels = 0
+                var rate = 0
+                var bits = 0
+                val header = ByteArray(8)
+                while (true) {
+                    try {
+                        input.readFully(header)
+                    } catch (e: EOFException) {
+                        throw IllegalArgumentException("No audio data in $file")
+                    }
+                    val size = ByteBuffer.wrap(header, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+                    when (ascii(header, 0)) {
+                        "fmt " -> {
+                            val fmt = ByteArray(size.toInt()).also { input.readFully(it) }
+                            val b = ByteBuffer.wrap(fmt).order(ByteOrder.LITTLE_ENDIAN)
+                            channels = b.getShort(2).toInt()
+                            rate = b.getInt(4)
+                            bits = b.getShort(14).toInt()
+                            skipFully(size and 1)
+                        }
+                        "data" -> {
+                            require(channels == 1 && rate == SAMPLE_RATE && bits == 16) { "audioFile must be 16 kHz mono 16-bit" }
+                            remaining = size
+                            break
+                        }
+                        else -> skipFully(size + (size and 1))
+                    }
+                }
+            } catch (e: Exception) {
+                input.close()
+                throw e
             }
-            offset += 8 + size + (size and 1)
         }
-        throw IllegalArgumentException("No audio data in $file")
+
+        /** Fills [frame] with the next samples; false at the end of the audio. */
+        fun read(frame: FloatArray): Boolean {
+            if (bytes.size != frame.size * 2) bytes = ByteArray(frame.size * 2)
+            if (remaining < bytes.size) return false
+            try {
+                input.readFully(bytes)
+            } catch (e: EOFException) {
+                return false
+            }
+            remaining -= bytes.size
+            val samples = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            for (i in frame.indices) frame[i] = samples.get(i) / 32768f
+            return true
+        }
+
+        override fun close() = input.close()
+
+        private fun skipFully(n: Long) {
+            var left = n
+            while (left > 0) {
+                val skipped = input.skip(left)
+                if (skipped <= 0) {
+                    if (input.read() < 0) return
+                    left -= 1
+                } else {
+                    left -= skipped
+                }
+            }
+        }
+
+        private fun ascii(b: ByteArray, at: Int) = String(b, at, 4, Charsets.US_ASCII)
     }
 
     /** Runs on the audio thread. Turns per-chunk VAD probabilities into utterances. */
@@ -241,6 +353,9 @@ class StreamingTranscriber(
          * search walks back from the onset and stops at the first quiet gap of LOOK_BACK_GAP_MS.
          */
         private fun preRollStart(): Int {
+            // Empty when speech goes on past maxUtteranceMs: the next utterance starts on the very
+            // next chunk (minOf below would throw and kill the audio thread)
+            if (preRoll.isEmpty()) return 0
             val default = maxOf(0, preRoll.size - preRollChunks)
             val loud = maxOf(preRoll.minOf { it.rms } * LOUD_OVER_FLOOR, MIN_LOUD_RMS)
             val evidence = preRoll.map { it.prob >= WEAK_SPEECH_PROB || it.rms >= loud }
@@ -459,7 +574,7 @@ class StreamingTranscriber(
                         Log.i(TAG, "#$segmentId partial cancelled after ${SystemClock.elapsedRealtime() - queuedAt}ms")
                         return@execute
                     }
-                }
+                }.let(::dropNonSpeech)
                 if (live) {
                     val now = SystemClock.elapsedRealtime()
                     nextLivePartialAt = now + (now - startedAt)
@@ -485,6 +600,8 @@ class StreamingTranscriber(
 
     companion object {
         private const val TAG = "StreamingTranscriber"
+        private const val AUDIO_GAP_MS = 1000L     // a frame is 32 ms; longer means audio was lost
+        private const val HEARTBEAT_MS = 30_000L
         // Renormalised over the candidate languages
         private const val CONFIDENT_LANGUAGE = 0.7f
         private const val LOCK_LANGUAGE_MS = 3000

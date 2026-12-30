@@ -129,10 +129,18 @@ export type WhisperSttErrorCode =
 
 export type ErrorEvent = { code: WhisperSttErrorCode; message: string };
 
+/**
+ * "interrupted": the system took the microphone (a phone call, Siri, an alarm, another app's
+ * audio). Recording is paused, not stopped: no transcripts arrive until "resumed", which follows
+ * automatically when the system gives the microphone back.
+ */
+export type RecordingStateEvent = { state: 'interrupted' | 'resumed' };
+
 const EVENTS = {
   transcript: 'WhisperSttTranscript',
   error: 'WhisperSttError',
   downloadProgress: 'WhisperSttDownloadProgress',
+  recordingState: 'WhisperSttRecordingState',
 } as const;
 
 function native(): Spec {
@@ -302,4 +310,11 @@ export function addErrorListener(
   listener: (event: ErrorEvent) => void
 ): EmitterSubscription {
   return events().addListener(EVENTS.error, listener);
+}
+
+/** Called when the system interrupts recording and when recording resumes. See RecordingStateEvent. */
+export function addRecordingStateListener(
+  listener: (event: RecordingStateEvent) => void
+): EmitterSubscription {
+  return events().addListener(EVENTS.recordingState, listener);
 }

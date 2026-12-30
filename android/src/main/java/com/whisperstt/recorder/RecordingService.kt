@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -26,14 +27,24 @@ class RecordingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ServiceCompat.startForeground(
-            this, NOTIFICATION_ID,
-            buildNotification(
-                intent?.getStringExtra(EXTRA_TITLE) ?: "Transcribing",
-                intent?.getStringExtra(EXTRA_TEXT) ?: "Listening and transcribing on device",
-            ),
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        )
+        try {
+            ServiceCompat.startForeground(
+                this, NOTIFICATION_ID,
+                buildNotification(
+                    intent?.getStringExtra(EXTRA_TITLE) ?: "Transcribing",
+                    intent?.getStringExtra(EXTRA_TEXT) ?: "Listening and transcribing on device",
+                ),
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+            )
+        } catch (e: Exception) {
+            // SecurityException / ForegroundServiceStartNotAllowedException (Android 12+): thrown here
+            // on the main thread, it would crash the host app. Report it and give up the service;
+            // transcription itself keeps running while the app stays in the foreground.
+            Log.w(LOG_TAG, "startForeground failed", e)
+            onStartFailed?.invoke(e.message ?: e.javaClass.simpleName)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (wakeLock == null) {
             wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "whisperstt:recording")
@@ -70,7 +81,12 @@ class RecordingService : Service() {
     }
 
     companion object {
+        private const val LOG_TAG = "WhisperStt"
         private const val CHANNEL_ID = "whisperstt_recording"
+
+        /** Called on the main thread if Android refuses the foreground service. */
+        @Volatile
+        var onStartFailed: ((String) -> Unit)? = null
         private const val NOTIFICATION_ID = 4501
         private const val MAX_RECORDING_MS = 4 * 60 * 60 * 1000L // safety cap on the wake lock
         private const val EXTRA_TITLE = "title"
