@@ -1,6 +1,7 @@
 package com.whisperstt
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -122,8 +123,21 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
       return promise.reject(E_MODEL, "The loaded model is English-only. Load a multilingual model (\"tiny\", \"base\" or \"small\") to use language '$it'")
     }
 
-    usingService = options.bool("foregroundService") ?: true
+    // Android 14+ refuses a microphone foreground service without RECORD_AUDIO (only possible here
+    // with audioFile) or while the app is in the background; the refusal is thrown inside the
+    // service on the main thread, so it must be avoided up front rather than caught here.
+    usingService = (options.bool("foregroundService") ?: true) && hasMicPermission()
     if (usingService) {
+      if (!isAppInForeground()) {
+        return promise.reject(
+          E_RECORDING,
+          "startRecording() must be called while the app is in the foreground: Android does not allow " +
+            "starting the microphone from the background. Recording then continues in the background.",
+        )
+      }
+      RecordingService.onStartFailed = { reason ->
+        listener.onError("The recording service could not start, so recording stops if the app leaves the foreground: $reason")
+      }
       try {
         RecordingService.start(
           reactApplicationContext,
@@ -198,6 +212,10 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
         putString("message", message)
       })
     }
+
+    override fun onStateChange(state: String) {
+      emit(EVENT_RECORDING_STATE, Arguments.createMap().apply { putString("state", state) })
+    }
   }
 
   private fun configFrom(o: ReadableMap): StreamingTranscriber.Config {
@@ -216,6 +234,17 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
       languages = languagesOption(o),
       audioFile = o.string("audioFile")?.takeIf { it.isNotBlank() },
     )
+  }
+
+  private fun hasMicPermission() =
+    ContextCompat.checkSelfPermission(reactApplicationContext, Manifest.permission.RECORD_AUDIO) ==
+      PackageManager.PERMISSION_GRANTED
+
+  /** A visible activity: what Android requires to start a microphone foreground service. */
+  private fun isAppInForeground(): Boolean {
+    val info = ActivityManager.RunningAppProcessInfo()
+    ActivityManager.getMyMemoryState(info)
+    return info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
   }
 
   private fun languageOption(o: ReadableMap): String? = o.string("language")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
@@ -254,6 +283,7 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
     const val EVENT_TRANSCRIPT = "WhisperSttTranscript"
     const val EVENT_ERROR = "WhisperSttError"
     const val EVENT_DOWNLOAD_PROGRESS = "WhisperSttDownloadProgress"
+    const val EVENT_RECORDING_STATE = "WhisperSttRecordingState"
 
     const val E_NOT_INITIALIZED = "E_NOT_INITIALIZED"
     const val E_MODEL = "E_MODEL"

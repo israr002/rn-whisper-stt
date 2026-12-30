@@ -9,6 +9,7 @@
 static NSString *const kEventTranscript = @"WhisperSttTranscript";
 static NSString *const kEventError = @"WhisperSttError";
 static NSString *const kEventDownloadProgress = @"WhisperSttDownloadProgress";
+static NSString *const kEventRecordingState = @"WhisperSttRecordingState";
 
 @implementation WhisperStt {
   WSTEngine *_engine;
@@ -42,7 +43,7 @@ RCT_EXPORT_MODULE()
 }
 
 - (NSArray<NSString *> *)supportedEvents {
-  return @[ kEventTranscript, kEventError, kEventDownloadProgress ];
+  return @[ kEventTranscript, kEventError, kEventDownloadProgress, kEventRecordingState ];
 }
 
 - (void)startObserving {
@@ -220,6 +221,9 @@ RCT_EXPORT_MODULE()
         }
              onError:^(NSString *message) {
                [weakSelf emit:kEventError body:@{@"code" : @"E_RECORDING", @"message" : message}];
+             }
+             onState:^(NSString *state) {
+               [weakSelf emit:kEventRecordingState body:@{@"state" : state}];
              }];
 
   NSString *error = nil;

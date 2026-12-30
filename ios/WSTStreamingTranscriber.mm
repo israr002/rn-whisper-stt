@@ -63,6 +63,14 @@ static double NowMs(void) {
   return CACurrentMediaTime() * 1000.0;
 }
 
+// Wall clock for the audio heartbeat: unlike CACurrentMediaTime it keeps counting while the
+// device sleeps, so a suspension shows up as lost audio
+static double WallMs(void) {
+  return NSDate.timeIntervalSinceReferenceDate * 1000.0;
+}
+static const double kAudioGapMs = 1000;    // tap buffers arrive every ~100 ms
+static const double kHeartbeatMs = 30000;
+
 @implementation WSTStreamingTranscriber {
   WSTEngine *_engine;
   dispatch_queue_t _worker;
@@ -71,6 +79,7 @@ static double NowMs(void) {
   WSTStreamingConfig *_config;
   WSTTranscriptHandler _onTranscript;
   WSTErrorHandler _onError;
+  WSTStateHandler _onState;
 
   AVAudioEngine *_audioEngine;
   AVAudioConverter *_converter;
@@ -88,10 +97,13 @@ static double NowMs(void) {
   // so they use at most half the compute and finals start promptly whatever the model's speed.
   // With a fast model partialIntervalMs is the limit
   std::atomic<double> _nextLivePartialAt;
-  // config.audioFile: the whole file, and the timer that feeds it in real time (_audioQueue)
-  std::vector<float> _fileAudio;
-  size_t _filePos;
-  dispatch_source_t _fileTimer;
+  dispatch_source_t _fileTimer; // config.audioFile: feeds the file in real time on _audioQueue
+  // Microphone audio received vs wall time (_audioQueue): a suspended app or a stalled audio
+  // session loses that audio, so it is logged as a heartbeat and as gaps
+  double _hbStartMs;
+  double _hbLastFeedMs;
+  double _hbLastLogMs;
+  int64_t _hbSamples;
 
   // --- Segmenter state: _audioQueue only ---
   std::vector<float> _pending; // resampled audio not yet fed to the VAD
@@ -133,7 +145,8 @@ static const int kLockLanguageMs = 3000;
                   vadModelPath:(NSString *)vadModelPath
                         config:(WSTStreamingConfig *)config
                   onTranscript:(WSTTranscriptHandler)onTranscript
-                       onError:(WSTErrorHandler)onError {
+                       onError:(WSTErrorHandler)onError
+                       onState:(WSTStateHandler)onState {
   if ((self = [super init])) {
     _engine = engine;
     _worker = worker;
@@ -141,6 +154,7 @@ static const int kLockLanguageMs = 3000;
     _config = config;
     _onTranscript = onTranscript;
     _onError = onError;
+    _onState = onState;
     _audioQueue = dispatch_queue_create("WhisperAudio", dispatch_queue_attr_make_with_qos_class(
                                                           DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
     _running = false;
@@ -173,6 +187,8 @@ static const int kLockLanguageMs = 3000;
     return NO;
   }
   if (_config.audioFile.length) return [self startFile:errorMessage];
+  _hbStartMs = _hbLastFeedMs = _hbLastLogMs = WallMs();
+  _hbSamples = 0;
 
   NSError *error = nil;
   AVAudioSession *session = AVAudioSession.sharedInstance;
@@ -225,7 +241,8 @@ static const int kLockLanguageMs = 3000;
   return YES;
 }
 
-/// Testing: feeds config.audioFile in 100 ms chunks paced by the wall clock, as a microphone would
+/// Testing: feeds config.audioFile in 100 ms chunks paced by the wall clock, as a microphone would.
+/// Each chunk is read when it is due, so file length costs no memory
 - (BOOL)startFile:(NSString **)errorMessage {
   NSString *path = [_config.audioFile hasPrefix:@"file://"] ? [NSURL URLWithString:_config.audioFile].path
                                                             : _config.audioFile;
@@ -243,31 +260,39 @@ static const int kLockLanguageMs = 3000;
     if (errorMessage) *errorMessage = file ? @"audioFile must be 16 kHz mono" : error.localizedDescription;
     return NO;
   }
+  const AVAudioFrameCount chunkFrames = kSampleRate / 10;
   AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat
-                                                           frameCapacity:(AVAudioFrameCount)file.length];
-  if (![file readIntoBuffer:buffer error:&error]) {
-    if (errorMessage) *errorMessage = error.localizedDescription;
-    return NO;
-  }
+                                                           frameCapacity:chunkFrames];
   [self resetSegmenter];
-  _fileAudio.assign(buffer.floatChannelData[0], buffer.floatChannelData[0] + buffer.frameLength);
-  _filePos = 0;
   _running = true;
   const double t0 = CACurrentMediaTime();
   _fileTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _audioQueue);
   dispatch_source_set_timer(_fileTimer, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
                             100 * NSEC_PER_MSEC, 0);
   __weak __typeof(self) weakSelf = self;
+  // Not strongSelf->_fileTimer: stop clears that on another thread
+  __weak dispatch_source_t weakTimer = _fileTimer;
   dispatch_source_set_event_handler(_fileTimer, ^{
     __typeof(self) strongSelf = weakSelf;
-    if (!strongSelf || !strongSelf->_running) return;
-    const size_t target = MIN(strongSelf->_fileAudio.size(), (size_t)((CACurrentMediaTime() - t0) * kSampleRate));
-    if (target <= strongSelf->_filePos) return;
-    std::vector<float> chunk(strongSelf->_fileAudio.begin() + strongSelf->_filePos,
-                             strongSelf->_fileAudio.begin() + target);
-    strongSelf->_filePos = target;
-    [strongSelf feed:chunk];
-    if (target == strongSelf->_fileAudio.size()) dispatch_source_cancel(strongSelf->_fileTimer);
+    dispatch_source_t timer = weakTimer;
+    if (!strongSelf || !timer) return;
+    const AVAudioFramePosition due =
+        MIN(file.length, (AVAudioFramePosition)((CACurrentMediaTime() - t0) * kSampleRate));
+    while (strongSelf->_running && file.framePosition < due) {
+      const AVAudioFrameCount frames = (AVAudioFrameCount)MIN(due - file.framePosition, (AVAudioFramePosition)chunkFrames);
+      NSError *readError = nil;
+      if (![file readIntoBuffer:buffer frameCount:frames error:&readError] || buffer.frameLength == 0) {
+        dispatch_source_cancel(timer);
+        if (readError) {
+          strongSelf->_onError([NSString stringWithFormat:@"Could not read audioFile: %@", readError.localizedDescription]);
+        }
+        return;
+      }
+      const float *samples = buffer.floatChannelData[0];
+      [strongSelf feed:std::vector<float>(samples, samples + buffer.frameLength)];
+    }
+    // Like a microphone that keeps running: the session stays open until stop
+    if (file.framePosition >= file.length) dispatch_source_cancel(timer);
   });
   dispatch_resume(_fileTimer);
   return YES;
@@ -304,13 +329,30 @@ static const int kLockLanguageMs = 3000;
 - (void)onInterruption:(NSNotification *)note {
   AVAudioSessionInterruptionType type =
       (AVAudioSessionInterruptionType)[note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
+  // Reason: 0 default (another app or a call), 2 built-in mic muted (e.g. a closed iPad case),
+  // 3 route disconnected
+  NSLog(@"[WhisperStt] Audio interruption %@ reason=%@ options=%@",
+        type == AVAudioSessionInterruptionTypeBegan ? @"began" : @"ended",
+        note.userInfo[AVAudioSessionInterruptionReasonKey], note.userInfo[AVAudioSessionInterruptionOptionKey]);
   if (type == AVAudioSessionInterruptionTypeBegan) {
-    _onError(@"Recording interrupted by the system (e.g. a phone call)");
+    _onState(@"interrupted");
   } else if (_running) {
-    // Resume after the interruption ends (call declined/ended)
+    // Resume after the interruption ends (call declined/ended). The notification arrives on the
+    // main thread, and setActive blocks while the audio server works, so resume off it
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      [self resumeAfterInterruption];
+    });
+  }
+}
+
+- (void)resumeAfterInterruption {
+  @synchronized(self) { // against stopWithCompletion tearing the engine down
+    if (!_running || !_audioEngine) return;
     NSError *error = nil;
     [AVAudioSession.sharedInstance setActive:YES error:&error];
-    if (![_audioEngine startAndReturnError:&error]) {
+    if ([_audioEngine startAndReturnError:&error]) {
+      _onState(@"resumed");
+    } else {
       _onError([NSString stringWithFormat:@"Could not resume recording: %@", error.localizedDescription]);
     }
   }
@@ -327,12 +369,14 @@ static const int kLockLanguageMs = 3000;
     _fileTimer = nil;
   } else {
     [NSNotificationCenter.defaultCenter removeObserver:self name:AVAudioSessionInterruptionNotification object:nil];
-    [_audioEngine.inputNode removeTapOnBus:0];
-    [_audioEngine stop];
-    _audioEngine = nil;
-    [AVAudioSession.sharedInstance setActive:NO
-                                 withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
-                                       error:nil];
+    @synchronized(self) { // a resume after an interruption may be in progress
+      [_audioEngine.inputNode removeTapOnBus:0];
+      [_audioEngine stop];
+      _audioEngine = nil;
+      [AVAudioSession.sharedInstance setActive:NO
+                                   withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+                                         error:nil];
+    }
   }
 
   // Audio queue first (flush the trailing utterance), then drain the worker: both are serial
@@ -365,6 +409,21 @@ static const int kLockLanguageMs = 3000;
 }
 
 - (void)feed:(const std::vector<float> &)samples {
+  if (_hbStartMs > 0) { // microphone only
+    const double now = WallMs();
+    _hbSamples += (int64_t)samples.size();
+    if (now - _hbLastFeedMs > kAudioGapMs) {
+      NSLog(@"[WhisperStt] Audio gap: no microphone audio for %.0fms", now - _hbLastFeedMs);
+    }
+    _hbLastFeedMs = now;
+    if (now - _hbLastLogMs >= kHeartbeatMs) {
+      _hbLastLogMs = now;
+      const double wallMs = now - _hbStartMs;
+      const double audioMs = _hbSamples * 1000.0 / kSampleRate;
+      NSLog(@"[WhisperStt] Audio heartbeat: wall=%.0fms audio=%.0fms lost=%.0fms", wallMs, audioMs,
+            MAX(0.0, wallMs - audioMs));
+    }
+  }
   _pending.insert(_pending.end(), samples.begin(), samples.end());
   const size_t chunk = WSTVad.chunkSize;
   size_t offset = 0;
@@ -594,6 +653,9 @@ static const int kLockLanguageMs = 3000;
       self->_workerBusy = false;
       return;
     }
+    // Whisper labels music or noise with symbols such as "♪ ♪" (suppress_nst only removes the
+    // bracketed tags). Text without a letter or digit is treated as noise, like an empty result.
+    if ([text rangeOfCharacterFromSet:NSCharacterSet.alphanumericCharacterSet].location == NSNotFound) text = @"";
     if (live) self->_nextLivePartialAt = NowMs() + (NowMs() - startedAt);
     self->_cachedId = segmentId;
     self->_cachedSpeechEnd = speechEnd;

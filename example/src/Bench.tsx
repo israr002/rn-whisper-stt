@@ -7,9 +7,12 @@ import {
   Text,
 } from 'react-native';
 import {
+  addErrorListener,
+  addRecordingStateListener,
   addTranscriptListener,
   downloadModel,
   init,
+  requestMicrophonePermission,
   startRecording,
   stopRecording,
 } from 'react-native-whisper-stt';
@@ -20,6 +23,8 @@ export type BenchParams = {
   model?: string;
   /** Comma-separated candidate languages, e.g. "de,hi,es"; omit for English only */
   languages?: string;
+  /** "1": run with the microphone foreground service, as a real background session does */
+  fgs?: string;
 };
 
 /** iOS: NSUserDefaults `benchResult`. Android: logcat lines "BENCH_RESULT <i>/<n> <chunk>" */
@@ -82,11 +87,23 @@ export default function Bench(params: BenchParams) {
             });
           }
         });
+        if (file === 'mic' && !(await requestMicrophonePermission())) {
+          throw new Error('Microphone permission denied');
+        }
+        // Interruptions and errors during the run, with the time since start
+        const events: { t: number; event: string }[] = [];
+        const stateSub = addRecordingStateListener((e) =>
+          events.push({ t: Date.now() - t0, event: e.state })
+        );
+        const errorSub = addErrorListener((e) =>
+          events.push({ t: Date.now() - t0, event: `error: ${e.message}` })
+        );
         setStatus(`Streaming ${file} for ${seconds}s…`);
         t0 = Date.now();
         await startRecording({
-          audioFile: file,
-          foregroundService: false,
+          // file=mic: the real microphone (background tests) instead of a WAV
+          ...(file === 'mic' ? {} : { audioFile: file }),
+          foregroundService: params.fgs === '1',
           ...(languages ? { language: 'auto', languages } : {}),
         });
         await new Promise<void>((r) => setTimeout(r, seconds * 1000));
@@ -94,6 +111,8 @@ export default function Bench(params: BenchParams) {
         await stopRecording();
         const stopMs = Date.now() - stopStart;
         sub.remove();
+        stateSub.remove();
+        errorSub.remove();
 
         const result = {
           lib: 'react-native-whisper-stt',
@@ -102,6 +121,7 @@ export default function Bench(params: BenchParams) {
           loadMs,
           stopMs,
           partials,
+          events,
           finals,
         };
         report(result);

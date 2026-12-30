@@ -3,7 +3,6 @@ import {
   Image,
   PermissionsAndroid,
   Platform,
-  SafeAreaView,
   ScrollView,
   Settings,
   StatusBar,
@@ -23,6 +22,9 @@ import {
   startRecording,
   stopRecording,
 } from 'react-native-whisper-stt';
+// Pads for the status and navigation bars on both platforms: on Android 15+ apps draw edge to
+// edge, and React Native's own SafeAreaView only handles iOS
+import { SafeAreaView } from 'react-native-safe-area-context';
 import Record from './record.png';
 import RecordingWaves from './components/RecordingWaves';
 
@@ -31,7 +33,15 @@ type Segment = {
   session: number;
   text: string;
   isFinal: boolean;
+  // Wall-clock estimates (ms) of when this utterance's speech started and ended
+  startAt: number;
+  endAt: number;
 };
+
+// A pause at least this long between utterances starts a new paragraph
+const PARAGRAPH_PAUSE_MS = 2000;
+// A paragraph this long also breaks at the next sentence end, so a monologue isn't one block
+const PARAGRAPH_MAX_WORDS = 80;
 
 // English uses the English-only model (faster, more accurate for English); other languages need
 // a multilingual one. Each model (~82 MB) downloads the first time its mode is picked.
@@ -54,7 +64,22 @@ async function requestPermissions(): Promise<boolean> {
   return mic;
 }
 
-function App(): React.JSX.Element {
+/** Test hooks, from the iOS launch arguments or the Android deep link whispersttbench://app?… */
+type AppProps = {
+  freshDownload?: boolean;
+  modeIndex?: number;
+  prompt?: string;
+};
+
+function App({
+  prompt = Platform.OS === 'ios'
+    ? Settings.get('prompt') || undefined
+    : undefined,
+  freshDownload = Platform.OS === 'ios' && !!Settings.get('freshDownload'),
+  modeIndex: initialMode = Platform.OS === 'ios'
+    ? Number(Settings.get('modeIndex')) || 0
+    : 0,
+}: AppProps): React.JSX.Element {
   const [status, setStatus] = useState('Preparing model…');
   const [ready, setReady] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -62,10 +87,8 @@ function App(): React.JSX.Element {
   const [attempt, setAttempt] = useState(0);
   const [recording, setRecording] = useState(false);
   const [segments, setSegments] = useState<Segment[]>([]);
-  // Test hook: iOS launch argument `-modeIndex 4` starts in that mode
-  const [modeIndex, setModeIndex] = useState(() =>
-    Platform.OS === 'ios' ? Number(Settings.get('modeIndex')) || 0 : 0
-  );
+  // Test hook: `-modeIndex 4` (iOS) or modeIndex=4 (Android) starts in that mode
+  const [modeIndex, setModeIndex] = useState(initialMode);
   const mode = MODES[modeIndex]!;
   const session = useRef(0);
   const scroll = useRef<ScrollView>(null);
@@ -77,12 +100,9 @@ function App(): React.JSX.Element {
     setStatus('Preparing model…');
     (async () => {
       try {
-        // Test hook: iOS launch argument `-freshDownload 1` deletes the model first, to test downloads
-        if (
-          attempt === 0 &&
-          Platform.OS === 'ios' &&
-          Settings.get('freshDownload')
-        ) {
+        // Test hook: `-freshDownload 1` (iOS) or freshDownload=1 (Android) deletes the model
+        // first, to test downloads
+        if (attempt === 0 && freshDownload) {
           await deleteModel(mode.model);
         }
         // Downloads once, then loads from app storage. A dropped connection is retried and
@@ -118,6 +138,7 @@ function App(): React.JSX.Element {
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode.model, attempt]);
 
   useEffect(() => {
@@ -130,11 +151,18 @@ function App(): React.JSX.Element {
           return rest;
         }
         const index = prev.findIndex((s) => s.key === key);
+        // latencyMs is measured from the end of the audio, which is audioMs long
+        const endAt = Date.now() - e.latencyMs;
         const next = {
           key,
           session: session.current,
           text: e.text,
           isFinal: e.isFinal,
+          startAt: Math.min(
+            endAt - e.audioMs,
+            prev[index]?.startAt ?? Infinity
+          ),
+          endAt,
         };
         if (index === -1) {
           return [...prev, next];
@@ -197,8 +225,8 @@ function App(): React.JSX.Element {
     session.current += 1;
     setRecording(true);
     try {
-      // Optional: startRecording({ prompt: 'Israr Khan, Zerodha' }) nudges Whisper towards names it may misspell
-      await startRecording({ language: mode.language });
+      // prompt (optional), e.g. 'Israr Khan, Zerodha', nudges Whisper towards names it may misspell
+      await startRecording({ language: mode.language, prompt });
     } catch (e: any) {
       setRecording(false);
       setStatus(`Failed: ${e.message}`);
@@ -241,7 +269,7 @@ function App(): React.JSX.Element {
             </Text>
           </TouchableOpacity>
         </View>
-        {/* One running transcript: utterances flow on as sentences, each recording is a paragraph */}
+        {/* One running transcript: a new paragraph after a pause or a long stretch of speech */}
         <ScrollView
           ref={scroll}
           contentContainerStyle={styles.transcriptContainer}
@@ -250,13 +278,9 @@ function App(): React.JSX.Element {
           }
         >
           <Text style={styles.transcript}>
-            {segments.map((item, i) => {
-              const prev = segments[i - 1];
-              const separator = !prev
-                ? ''
-                : prev.session !== item.session
-                  ? '\n\n'
-                  : ' ';
+            {paragraphBreaks(segments).map((newParagraph, i) => {
+              const item = segments[i]!;
+              const separator = i === 0 ? '' : newParagraph ? '\n\n' : ' ';
               return (
                 <Text
                   key={item.key}
@@ -273,6 +297,21 @@ function App(): React.JSX.Element {
   );
 }
 
+/** For each segment, whether it starts a new paragraph */
+function paragraphBreaks(segments: Segment[]): boolean[] {
+  let words = 0;
+  return segments.map((item, i) => {
+    const prev = segments[i - 1];
+    const newParagraph =
+      !prev ||
+      prev.session !== item.session ||
+      item.startAt - prev.endAt >= PARAGRAPH_PAUSE_MS ||
+      (words >= PARAGRAPH_MAX_WORDS && /[.?!]$/.test(prev.text.trim()));
+    words = (newParagraph ? 0 : words) + item.text.split(/\s+/).length;
+    return newParagraph;
+  });
+}
+
 const styles = StyleSheet.create({
   mainContainer: {
     flex: 1,
@@ -281,7 +320,6 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: 'white',
-    marginTop: StatusBar.currentHeight,
   },
   recorderContainer: {
     alignItems: 'center',
