@@ -1,6 +1,6 @@
 #import <Foundation/Foundation.h>
 
-#import "WSTEngine.h"
+#import "WSTSpeechEngine.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -33,13 +33,13 @@ typedef void (^WSTErrorHandler)(NSString *message);
 /// arrives until "resumed".
 typedef void (^WSTStateHandler)(NSString *state);
 
-/// Continuous transcription: mic -> Silero VAD -> utterance segments -> whisper.cpp.
-/// Whisper runs on whole utterances cut at pauses; partials re-transcribe the utterance in progress
+/// Continuous transcription: mic -> Silero VAD -> utterance segments -> speech engine.
+/// The engine runs on whole utterances cut at pauses; partials re-transcribe the utterance in progress
 /// whenever the worker is idle, and the final replaces them.
 @interface WSTStreamingTranscriber : NSObject
 
 /// worker must be a serial queue shared with model loading, so jobs run strictly in order.
-- (instancetype)initWithEngine:(WSTEngine *)engine
+- (instancetype)initWithEngine:(id<WSTSpeechEngine>)engine
                         worker:(dispatch_queue_t)worker
                   vadModelPath:(NSString *)vadModelPath
                         config:(WSTStreamingConfig *)config

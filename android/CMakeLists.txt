@@ -76,3 +76,19 @@ if (ANDROID_ABI STREQUAL "arm64-v8a")
     target_link_libraries(whisperstt_fp16 android log
         -Wl,--start-group ${FP16_LIBS} -Wl,--end-group m dl)
 endif ()
+
+# libwhisperstt_tinyasr: JNI for TinyASR (Apache-2.0, https://github.com/dkaraush/tinyasr), whose
+# libtinyasr.so is built from Rust by scripts/build-tinyasr.sh, so apps don't need a Rust toolchain.
+# One build per ABI is enough: it picks its code path at run time. Without it (a checkout where the
+# script hasn't run) the engine is left out, and loading a TinyASR model says so.
+set(TINYASR_LIB ${CMAKE_CURRENT_SOURCE_DIR}/tinyasr/${ANDROID_ABI}/libtinyasr.so)
+if (EXISTS ${TINYASR_LIB})
+    add_library(tinyasr SHARED IMPORTED)
+    set_target_properties(tinyasr PROPERTIES IMPORTED_LOCATION ${TINYASR_LIB})
+    add_library(whisperstt_tinyasr SHARED src/main/cpp/tinyasrJNI.cpp)
+    target_include_directories(whisperstt_tinyasr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../cpp/tinyasr)
+    target_compile_options(whisperstt_tinyasr PRIVATE -O3)
+    target_link_libraries(whisperstt_tinyasr tinyasr android log)
+else ()
+    message(WARNING "No TinyASR library for ${ANDROID_ABI}: only Whisper models will work. Run scripts/build-tinyasr.sh")
+endif ()

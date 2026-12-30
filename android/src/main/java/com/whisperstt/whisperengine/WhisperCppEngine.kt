@@ -22,6 +22,9 @@ class WhisperCppEngine(
     override val isInitialized: Boolean get() = ctx != 0L
     override val isMultilingual: Boolean get() = ctx != 0L && nativeIsMultilingual(ctx)
 
+    override val defaultLanguage: String get() = "en"
+    override val languages: List<String>? get() = null
+
     override fun supportsLanguage(code: String): Boolean = code == "auto" || nativeLanguageId(code) >= 0
 
     override fun initialize(modelPath: String): Boolean {
@@ -33,7 +36,7 @@ class WhisperCppEngine(
         // Warm-up: first run allocates compute buffers
         val t = SystemClock.elapsedRealtime()
         transcribeSamples(FloatArray(SAMPLE_RATE))
-        Log.i(TIMING_TAG, "warmup=${SystemClock.elapsedRealtime() - t}ms threads=${threadsForNow()}")
+        Log.i(TIMING_TAG, "warmup=${SystemClock.elapsedRealtime() - t}ms threads=${CpuCores.threadsForNow()}")
         return true
     }
 
@@ -45,7 +48,7 @@ class WhisperCppEngine(
         // FLEURS clips, as accurate as the full 30 s window and ~9x cheaper on 3 s of speech
         val audio = if (samples.size > DETECT_MAX_SAMPLES) samples.copyOf(DETECT_MAX_SAMPLES) else samples
         val audioCtx = (audio.size / 320 + audioCtxPadding).coerceIn(minAudioCtx, MAX_AUDIO_CTX)
-        val probs = nativeDetectLanguage(ctx, audio, threadsForNow(), audioCtx) ?: return null
+        val probs = nativeDetectLanguage(ctx, audio, CpuCores.threadsForNow(), audioCtx) ?: return null
         val ids = candidates?.map { nativeLanguageId(it) }?.filter { it in probs.indices }
             ?.takeIf { it.isNotEmpty() } ?: probs.indices.toList()
         val best = ids.maxBy { probs[it] }
@@ -56,7 +59,8 @@ class WhisperCppEngine(
         return guess
     }
 
-    override fun transcribeSamples(samples: FloatArray, prompt: String?, language: String, runId: Int): String? {
+    override fun transcribeSamples(samples: FloatArray, prompt: String?, language: String, runId: Int, retryIfEmpty: Boolean): String? {
+        check(ctx != 0L) { "No model loaded" } // the native code doesn't check
         // English-only models have no language tokens: anything but "en" would fail
         val lang = if (!isMultilingual || language == "auto") "en" else language
         // A reduced audio_ctx occasionally sends the decoder into a repetition loop;
@@ -161,7 +165,7 @@ class WhisperCppEngine(
         // English: ~3 words/s of speech is ~4 tokens/s; 6/s plus slack leaves room for fast talkers.
         // Other scripts take more tokens per word (e.g. Devanagari), so allow 10/s
         val maxTokens = 16 + samples.size * (if (language == "en") 6 else 10) / SAMPLE_RATE
-        val threads = threadsForNow()
+        val threads = CpuCores.threadsForNow()
         // Temperature fallback re-decodes bad output up to twice; skip it where this run alone is
         // already predicted to be slow (a Hindi pass took 22 s on a Snapdragon 636)
         val estimateMs = msPerPosition * (if (audioCtx == 0) MAX_AUDIO_CTX else audioCtx)
@@ -289,37 +293,6 @@ class WhisperCppEngine(
         // longer gets no temperature fallback. Both took 15-23 s on a Snapdragon 636, long enough
         // to back up every utterance after them
         private const val MAX_RETRY_MS = 3000.0
-
-        // Max frequency per core; cores above the slowest tier count as "fast"
-        private val coreMaxFreq: Map<Int, Long> by lazy {
-            (0 until Runtime.getRuntime().availableProcessors()).mapNotNull { cpu ->
-                File("/sys/devices/system/cpu/cpu$cpu/cpufreq/cpuinfo_max_freq")
-                    .takeIf { it.canRead() }?.readText()?.trim()?.toLongOrNull()?.let { cpu to it }
-            }.toMap()
-        }
-
-        /**
-         * Thread count for the next run, from the cores this process may use *right now*.
-         * In the foreground: one thread per fast core (adding LITTLE cores stalls the pool).
-         * Some OEMs (e.g. vivo's h-background cpuset) confine background apps to LITTLE cores
-         * even with a foreground service; then spread the work over up to 4 of them instead.
-         */
-        fun threadsForNow(): Int {
-            if (coreMaxFreq.isEmpty()) return 4
-            val allowed = allowedCores() ?: coreMaxFreq.keys
-            val slowest = coreMaxFreq.values.min()
-            val fastAllowed = allowed.count { (coreMaxFreq[it] ?: slowest) > slowest }
-            return if (fastAllowed > 0) fastAllowed.coerceAtMost(4) else allowed.size.coerceIn(1, 4)
-        }
-
-        // Cpus_allowed_list reflects the cpuset Android moves the process into, e.g. "0-5"
-        private fun allowedCores(): Set<Int>? = runCatching {
-            val line = File("/proc/self/status").readLines().first { it.startsWith("Cpus_allowed_list:") }
-            line.substringAfter(':').trim().split(',').flatMap { part ->
-                val (lo, hi) = part.split('-').let { it[0].toInt() to (it.getOrNull(1)?.toInt() ?: it[0].toInt()) }
-                (lo..hi).toList()
-            }.toSet()
-        }.getOrNull()
 
         // Which native build is loaded: "fp16" (dot-product + fp16 arithmetic) or "baseline"
         var nativeVariant = "baseline"

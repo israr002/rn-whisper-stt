@@ -72,7 +72,7 @@ static const double kAudioGapMs = 1000;    // tap buffers arrive every ~100 ms
 static const double kHeartbeatMs = 30000;
 
 @implementation WSTStreamingTranscriber {
-  WSTEngine *_engine;
+  id<WSTSpeechEngine> _engine;
   dispatch_queue_t _worker;
   dispatch_queue_t _audioQueue; // VAD + segmenting, off the real-time audio thread
   NSString *_vadModelPath;
@@ -113,6 +113,8 @@ static const double kHeartbeatMs = 30000;
   std::vector<float> _audio;
   BOOL _active, _inSpeech;
   int _speechMs, _trailingSilenceMs, _segmentId;
+  float _speechProbSum;    // VAD score summed over this utterance's speech chunks: see -surelySpeech
+  int _speechChunks;
   size_t _speechEnd;       // audio length right after the last speech chunk
   long _submittedSpeechEnd;
   double _lastPartialAt;
@@ -139,8 +141,11 @@ static const double kHeartbeatMs = 30000;
 // Renormalised over the candidate languages
 static const float kConfidentLanguage = 0.7f;
 static const int kLockLanguageMs = 3000;
+// See -surelySpeech (same values as Android)
+static const int kRetryMinSpeechMs = 1000;
+static const float kRetryMinProb = 0.8f;
 
-- (instancetype)initWithEngine:(WSTEngine *)engine
+- (instancetype)initWithEngine:(id<WSTSpeechEngine>)engine
                         worker:(dispatch_queue_t)worker
                   vadModelPath:(NSString *)vadModelPath
                         config:(WSTStreamingConfig *)config
@@ -168,10 +173,9 @@ static const int kLockLanguageMs = 3000;
     NSString *language = config.language;
     const BOOL fixed = language.length && ![language isEqualToString:@"auto"];
     _autoDetect = engine.isMultilingual && !fixed && config.languages.count != 1;
-    _fixedLanguage = !engine.isMultilingual ? @"en"
-                     : fixed                ? language
+    _fixedLanguage = fixed                          ? language
                      : config.languages.count == 1 ? config.languages[0]
-                                                   : @"en";
+                                                   : engine.defaultLanguage;
     _cachedText = @"";
   }
   return self;
@@ -464,6 +468,8 @@ static const int kLockLanguageMs = 3000;
       _segmentId++;
       _audio.clear();
       _speechMs = _trailingSilenceMs = 0;
+      _speechProbSum = 0;
+      _speechChunks = 0;
       _speechEnd = 0;
       _submittedSpeechEnd = -1;
       _lastPartialAt = NowMs();
@@ -488,6 +494,8 @@ static const int kLockLanguageMs = 3000;
   _inSpeech = _inSpeech ? prob >= _config.silenceThreshold : prob >= _config.speechThreshold;
   if (_inSpeech) {
     _speechMs += chunkMs;
+    _speechProbSum += prob;
+    _speechChunks++;
     _trailingSilenceMs = 0;
     _speechEnd = _audio.size();
   } else {
@@ -519,6 +527,14 @@ static const int kLockLanguageMs = 3000;
     // Partials only update the UI: skip them in the background, where runs are on the CPU
     [self submit:_audio.size() isFinal:NO live:YES];
   }
+}
+
+/// Enough speech, scored high enough, to ask the engine to try again when it returns no text. On 543
+/// utterances cut from ESC-50 noise, TinyASR's second try without this check invented Hindi for 201;
+/// with it, 31 (24 without a second try). It still filled in 7 of the 9 noisy Hindi phone calls that
+/// had come back empty.
+- (BOOL)surelySpeech {
+  return _speechMs >= kRetryMinSpeechMs && _speechChunks > 0 && _speechProbSum / _speechChunks >= kRetryMinProb;
 }
 
 - (void)cancelLivePartial {
@@ -631,6 +647,7 @@ static const int kLockLanguageMs = 3000;
 
   int segmentId = _segmentId;
   size_t speechEnd = _speechEnd;
+  const BOOL retryIfEmpty = isFinal && [self surelySpeech];
   auto samples = std::make_shared<std::vector<float>>(_audio.begin(), _audio.begin() + end);
   double queuedAt = NowMs();
   _workerBusy = true;
@@ -640,13 +657,16 @@ static const int kLockLanguageMs = 3000;
     self->_liveRunId = runId;
     const double startedAt = NowMs();
     // A partial that already covered every speech chunk is as good as a fresh run
-    BOOL reuse = isFinal && self->_cachedId == segmentId && self->_cachedSpeechEnd >= speechEnd;
+    // (unless it found nothing and the engine can try harder)
+    BOOL reuse = isFinal && self->_cachedId == segmentId && self->_cachedSpeechEnd >= speechEnd &&
+                 !(retryIfEmpty && self->_engine.canRetryIfEmpty && self->_cachedText.length == 0);
     NSString *language = reuse ? self->_cachedLanguage : [self languageFor:segmentId samples:*samples live:live];
     NSString *text = reuse ? self->_cachedText : [self->_engine transcribe:samples->data()
                                                                                count:(int)samples->size()
                                                                               prompt:self->_config.prompt
                                                                             language:language
-                                                                               runId:runId];
+                                                                               runId:runId
+                                                                        retryIfEmpty:retryIfEmpty];
     self->_liveRunId = 0;
     if (!text) {
       NSLog(@"[WhisperStt] #%d partial cancelled after %.0fms", segmentId, NowMs() - queuedAt);

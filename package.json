@@ -18,7 +18,10 @@
     "android",
     "ios",
     "scripts/build-ios-whisper.sh",
+    "scripts/build-tinyasr.sh",
     "!ios/build-whisper",
+    "!ios/build-tinyasr",
+    "THIRD_PARTY_NOTICES.md",
     "cpp",
     "!cpp/whisper.cpp/examples",
     "!cpp/whisper.cpp/models",
@@ -63,9 +66,11 @@
     "example": "yarn workspace react-native-whisper-stt-example",
     "clean": "del-cli android/build example/android/build example/android/app/build example/ios/build lib",
     "prepare": "bob build && scripts/build-ios-whisper.sh",
+    "prepublishOnly": "scripts/build-tinyasr.sh",
     "typecheck": "tsc",
     "lint": "eslint \"**/*.{js,ts,tsx}\"",
-    "build:ios-whisper": "scripts/build-ios-whisper.sh --force"
+    "build:ios-whisper": "scripts/build-ios-whisper.sh --force",
+    "build:tinyasr": "scripts/build-tinyasr.sh"
   },
   "keywords": [
     "react-native",

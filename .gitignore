@@ -90,3 +90,7 @@ ios/build-whisper/
 
 # Local device builds (xcodebuild -derivedDataPath)
 example/ios/build-device/
+
+# Built by scripts/build-tinyasr.sh (also ios/Frameworks/tinyasr.xcframework)
+android/tinyasr/
+ios/build-tinyasr/

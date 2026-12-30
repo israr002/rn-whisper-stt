@@ -100,6 +100,19 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
 
+      # Build output too (gitignored). The runners have rustup, and an Android NDK
+      - name: Cache TinyASR
+        if: env.turbo_cache_hit != 1
+        id: tinyasr-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: android/tinyasr
+          key: ${{ runner.os }}-tinyasr-android-${{ hashFiles('scripts/build-tinyasr.sh', 'cpp/tinyasr/*', 'android/src/main/cpp/tinyasrJNI.cpp') }}
+
+      - name: Build TinyASR
+        if: env.turbo_cache_hit != 1 && steps.tinyasr-cache.outputs.cache-hit != 'true'
+        run: yarn build:tinyasr android
+
       - name: Build example for Android
         env:
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx6g"
@@ -164,6 +177,21 @@ jobs:
       - name: Build whisper.xcframework
         if: env.turbo_cache_hit != 1 && steps.whisper-cache.outputs.cache-hit != 'true'
         run: yarn build:ios-whisper
+
+      # Build output too (gitignored). The runners have rustup, and an Android NDK
+      - name: Cache TinyASR
+        if: env.turbo_cache_hit != 1
+        id: tinyasr-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ios/Frameworks/tinyasr.xcframework
+            ios/Frameworks/tinyasr.version
+          key: ${{ runner.os }}-tinyasr-ios-${{ hashFiles('scripts/build-tinyasr.sh', 'cpp/tinyasr/*') }}
+
+      - name: Build TinyASR
+        if: env.turbo_cache_hit != 1 && steps.tinyasr-cache.outputs.cache-hit != 'true'
+        run: yarn build:tinyasr ios
 
       - name: Install cocoapods
         if: env.turbo_cache_hit != 1

@@ -14,6 +14,7 @@ function iosBenchParams() {
     seconds: Number(Settings.get('benchSeconds')),
     model: Settings.get('benchModel'),
     languages: Settings.get('benchLanguages'),
+    language: Settings.get('benchLanguage'),
   };
 }
 
@@ -42,6 +43,7 @@ function Root() {
           seconds: Number(q.seconds),
           model: q.model,
           languages: q.languages,
+          language: q.language,
           fgs: q.fgs,
         });
       }

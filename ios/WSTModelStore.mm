@@ -1,8 +1,16 @@
 #import "WSTModelStore.h"
 
+#import <CommonCrypto/CommonDigest.h>
 #import <QuartzCore/QuartzCore.h>
+#import <zlib.h>
 
-static BOOL IsGgml(NSURL *url);
+#import "WSTSpeechEngine.h"
+
+@class WSTDownloadJob;
+static BOOL IsModel(NSURL *url);
+static BOOL IsGzip(NSURL *url);
+static NSString *_Nullable HashOf(NSURL *url, WSTDownloadJob *job);
+static NSString *_Nullable Unpack(NSURL *gz, NSURL *out, WSTDownloadJob *job);
 static BOOL IsRetryable(NSError *error);
 static void DeleteResumeTempFile(NSData *_Nullable resumeData);
 
@@ -12,6 +20,7 @@ static const int kMaxStalledAttempts = 4;
 @interface WSTDownloadJob : NSObject
 @property (nonatomic, copy) NSString *fileName;
 @property (nonatomic, strong) NSURL *remote;
+@property (nonatomic, copy, nullable) NSString *sha256;
 @property (nonatomic, strong) NSMutableArray<WSTDownloadProgress> *progressBlocks;
 @property (nonatomic, strong) NSMutableArray<WSTDownloadCompletion> *completions;
 @property (nonatomic, strong, nullable) NSURLSessionDownloadTask *task;
@@ -21,7 +30,9 @@ static const int kMaxStalledAttempts = 4;
 @property (nonatomic) int64_t writtenAtAttemptStart;
 @property (nonatomic) int64_t expected;
 @property (nonatomic) int stalled;
-@property (nonatomic) BOOL cancelled;
+@property (atomic) BOOL cancelled; // also read while unpacking
+@property (nonatomic) BOOL installed; // the model is in place: too late to cancel
+@property (nonatomic, strong) NSMutableArray<dispatch_block_t> *afterwards; // downloads asked for after a cancel
 @property (nonatomic) CFTimeInterval lastReport;
 @end
 
@@ -64,15 +75,22 @@ static const int kMaxStalledAttempts = 4;
   return [[self directory] URLByAppendingPathComponent:[fileName stringByAppendingString:@".resume"]];
 }
 
+/// Where a gzipped model is unpacked before it is moved into place.
+- (NSURL *)unpackedURLForFileName:(NSString *)fileName {
+  return [[self directory] URLByAppendingPathComponent:[fileName stringByAppendingString:@".unpacked"]];
+}
+
 - (void)discardPartialForFileName:(NSString *)fileName {
   NSURL *resumeURL = [self resumeURLForFileName:fileName];
   DeleteResumeTempFile([NSData dataWithContentsOfURL:resumeURL]);
   [NSFileManager.defaultManager removeItemAtURL:resumeURL error:nil];
+  // Left behind only if the app was killed while unpacking
+  [NSFileManager.defaultManager removeItemAtURL:[self unpackedURLForFileName:fileName] error:nil];
 }
 
 - (nullable NSString *)pathForFileName:(NSString *)fileName {
   NSURL *url = [self urlForFileName:fileName];
-  return url && IsGgml(url) ? url.path : nil;
+  return url && IsModel(url) ? url.path : nil;
 }
 
 - (void)deleteFileName:(NSString *)fileName {
@@ -85,6 +103,7 @@ static const int kMaxStalledAttempts = 4;
 
 - (void)download:(NSString *)url
         fileName:(NSString *)fileName
+          sha256:(NSString *)sha256
         progress:(WSTDownloadProgress)progress
       completion:(WSTDownloadCompletion)completion {
   NSURL *remote = [NSURL URLWithString:url];
@@ -94,6 +113,12 @@ static const int kMaxStalledAttempts = 4;
   }
   @synchronized(self) {
     WSTDownloadJob *job = _jobs[fileName];
+    if (job.cancelled) { // on its way out: start again when it's gone
+      [job.afterwards addObject:^{
+        [self download:url fileName:fileName sha256:sha256 progress:progress completion:completion];
+      }];
+      return;
+    }
     if (job) { // already downloading: wait for the same download
       [job.progressBlocks addObject:progress];
       [job.completions addObject:completion];
@@ -102,8 +127,10 @@ static const int kMaxStalledAttempts = 4;
     job = [WSTDownloadJob new];
     job.fileName = fileName;
     job.remote = remote;
+    job.sha256 = sha256;
     job.progressBlocks = [NSMutableArray arrayWithObject:progress];
     job.completions = [NSMutableArray arrayWithObject:completion];
+    job.afterwards = [NSMutableArray new];
     NSURL *resumeURL = [self resumeURLForFileName:fileName];
     job.resumeData = [NSData dataWithContentsOfURL:resumeURL];
     [NSFileManager.defaultManager removeItemAtURL:resumeURL error:nil];
@@ -126,7 +153,7 @@ static const int kMaxStalledAttempts = 4;
   WSTDownloadJob *job;
   @synchronized(self) {
     job = _jobs[fileName];
-    if (!job || job.cancelled) return NO;
+    if (!job || job.cancelled || job.installed) return NO;
     job.cancelled = YES;
     if (job.task) {
       [job.task cancel]; // didCompleteWithError finishes the job; a plain cancel deletes the temp file
@@ -153,12 +180,15 @@ static const int kMaxStalledAttempts = 4;
           code:(nullable NSString *)code
        message:(nullable NSString *)message {
   NSArray<WSTDownloadCompletion> *completions;
+  NSArray<dispatch_block_t> *afterwards;
   @synchronized(self) {
     if (_jobs[job.fileName] != job) return; // already finished
     [_jobs removeObjectForKey:job.fileName];
     completions = [job.completions copy];
+    afterwards = [job.afterwards copy];
   }
   for (WSTDownloadCompletion completion in completions) completion(path, code, message);
+  for (dispatch_block_t next in afterwards) next();
 }
 
 - (void)report:(WSTDownloadJob *)job written:(int64_t)written total:(int64_t)total {
@@ -201,28 +231,42 @@ static const int kMaxStalledAttempts = 4;
   NSFileManager *fm = NSFileManager.defaultManager;
   int64_t size = [[fm attributesOfItemAtPath:location.path error:nil] fileSize];
   NSString *error = nil;
+  NSURL *model = location;
+  NSURL *unpacked = [self unpackedURLForFileName:job.fileName];
   if (status != 200 && status != 206) {
     error = [NSString stringWithFormat:@"HTTP %ld downloading model", (long)status];
   } else if (job.expected > 0 && size < job.expected) {
     error = [NSString stringWithFormat:@"Download incomplete: %lld of %lld bytes", size, job.expected];
-  } else if (!IsGgml(location)) {
-    error = @"Downloaded file is not a ggml model";
+  } else if (job.sha256 && [HashOf(location, job) caseInsensitiveCompare:job.sha256] != NSOrderedSame) {
+    error = @"Downloaded file is damaged or not the expected version (SHA-256 mismatch)";
+  } else if (IsGzip(location)) {
+    [fm createDirectoryAtURL:[self directory] withIntermediateDirectories:YES attributes:nil error:nil];
+    error = Unpack(location, unpacked, job);
+    model = unpacked;
   }
-  if (error) {
-    [self finish:job path:nil code:@"E_DOWNLOAD" message:error];
-    return;
-  }
+  if (!error && !IsModel(model)) error = @"Downloaded file is not a ggml or TinyASR model";
 
   // The temp file is deleted when this method returns: move it into place now
   NSURL *target = [self urlForFileName:job.fileName];
-  NSError *fsError = nil;
-  [fm createDirectoryAtURL:[self directory] withIntermediateDirectories:YES attributes:nil error:nil];
-  [fm removeItemAtURL:target error:nil];
-  if (![fm moveItemAtURL:location toURL:target error:&fsError]) {
-    [self finish:job
-            path:nil
-            code:@"E_DOWNLOAD"
-         message:[NSString stringWithFormat:@"Could not move model into place: %@", fsError.localizedDescription]];
+  @synchronized(self) { // a cancel comes either before the move, or too late
+    if (!error && !job.cancelled) {
+      NSError *fsError = nil;
+      [fm createDirectoryAtURL:[self directory] withIntermediateDirectories:YES attributes:nil error:nil];
+      [fm removeItemAtURL:target error:nil];
+      job.installed = [fm moveItemAtURL:model toURL:target error:&fsError];
+      if (!job.installed) {
+        error = [NSString stringWithFormat:@"Could not move model into place: %@", fsError.localizedDescription];
+      }
+    }
+  }
+  if (!job.installed) {
+    [fm removeItemAtURL:unpacked error:nil];
+    // The task has finished, so a cancel during the steps above only set the flag
+    if (job.cancelled) {
+      [self finish:job path:nil code:@"E_CANCELLED" message:@"Download cancelled"];
+    } else {
+      [self finish:job path:nil code:@"E_DOWNLOAD" message:error];
+    }
     return;
   }
   // Re-downloadable, and large: keep it out of iCloud/device backups
@@ -290,12 +334,58 @@ static const int kMaxStalledAttempts = 4;
 
 #pragma mark - Helpers
 
-// whisper.cpp ggml files start with the magic 0x67676d6c, stored little-endian ("lmgg")
-static BOOL IsGgml(NSURL *url) {
+static BOOL IsModel(NSURL *url) {
+  return WSTModelFormatOfFile(url.path) != WSTModelFormatUnknown;
+}
+
+static const size_t kBlockSize = 256 * 1024;
+
+static BOOL IsGzip(NSURL *url) {
   NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:url error:nil];
-  NSData *head = [handle readDataOfLength:4];
+  NSData *head = [handle readDataOfLength:2];
   [handle closeFile];
-  return head.length == 4 && memcmp(head.bytes, "lmgg", 4) == 0;
+  return head.length == 2 && memcmp(head.bytes, "\x1f\x8b", 2) == 0;
+}
+
+/// SHA-256 as hex, or "" if the file can't be read or the download was cancelled.
+static NSString *HashOf(NSURL *url, WSTDownloadJob *job) {
+  FILE *in = fopen(url.fileSystemRepresentation, "rb");
+  if (!in) return @"";
+  CC_SHA256_CTX ctx;
+  CC_SHA256_Init(&ctx);
+  NSMutableData *block = [NSMutableData dataWithLength:kBlockSize];
+  size_t n = 0;
+  while (!job.cancelled && (n = fread(block.mutableBytes, 1, kBlockSize, in)) > 0) {
+    CC_SHA256_Update(&ctx, block.bytes, (CC_LONG)n);
+  }
+  const BOOL complete = feof(in) != 0;
+  fclose(in);
+  if (!complete) return @"";
+  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256_Final(digest, &ctx);
+  NSMutableString *hex = [NSMutableString new];
+  for (unsigned char byte : digest) [hex appendFormat:@"%02x", byte];
+  return hex;
+}
+
+/// Unpacks `gz` into `out`; returns an error message, or nil when it worked.
+static NSString *Unpack(NSURL *gz, NSURL *out, WSTDownloadJob *job) {
+  gzFile in = gzopen(gz.fileSystemRepresentation, "rb");
+  FILE *file = fopen(out.fileSystemRepresentation, "wb");
+  NSString *error = in && file ? nil : @"Could not unpack the model";
+  if (!error) {
+    gzbuffer(in, 128 * 1024);
+    NSMutableData *block = [NSMutableData dataWithLength:kBlockSize];
+    int n = 0;
+    while (!error && !job.cancelled && (n = gzread(in, block.mutableBytes, (unsigned)kBlockSize)) > 0) {
+      if (fwrite(block.bytes, 1, (size_t)n, file) != (size_t)n) error = @"Not enough space to unpack the model";
+    }
+    if (n < 0 && !error && !job.cancelled) error = @"Downloaded file is damaged";
+  }
+  // gzclose_r reports a file that ends too early, which gzread treats as a normal end
+  if (in && gzclose_r(in) != Z_OK && !job.cancelled && !error) error = @"Downloaded file is damaged";
+  if (file && fclose(file) != 0 && !error) error = @"Not enough space to unpack the model";
+  return error;
 }
 
 static BOOL IsRetryable(NSError *error) {

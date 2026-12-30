@@ -49,8 +49,9 @@ COMMON_ARGS=(
   # No Accelerate/BLAS: its cblas_sgemm needs iOS 16.4+, but RN apps target 15.1. Metal runs the
   # model on the GPU; ggml's own NEON code is the CPU fallback.
   -DGGML_BLAS=OFF
-  -DCMAKE_C_FLAGS="-Wno-shorten-64-to-32 -Wno-unused-command-line-argument"
-  -DCMAKE_CXX_FLAGS="-Wno-shorten-64-to-32 -Wno-unused-command-line-argument"
+  # The prefix map keeps local paths (and the user name in them) out of the published library
+  -DCMAKE_C_FLAGS="-Wno-shorten-64-to-32 -Wno-unused-command-line-argument \"-ffile-prefix-map=$ROOT=.\""
+  -DCMAKE_CXX_FLAGS="-Wno-shorten-64-to-32 -Wno-unused-command-line-argument \"-ffile-prefix-map=$ROOT=.\""
 )
 
 build_slice() { # name sysroot archs

@@ -1,8 +1,15 @@
 import { TurboModuleRegistry, type TurboModule } from 'react-native';
 
 export interface Spec extends TurboModule {
-  /** Downloads `url` into the app's model directory as `fileName`; resolves with the absolute path. */
-  downloadModel(url: string, fileName: string): Promise<string>;
+  /**
+   * Downloads `url` into the app's model directory as `fileName` (unpacked if it is gzipped);
+   * resolves with the absolute path. `sha256`: expected hash of the downloaded file, or null.
+   */
+  downloadModel(
+    url: string,
+    fileName: string,
+    sha256: string | null
+  ): Promise<string>;
   /** Absolute path of a previously downloaded model, or null. */
   getModelPath(fileName: string): Promise<string | null>;
   deleteModel(fileName: string): Promise<void>;
@@ -10,7 +17,7 @@ export interface Spec extends TurboModule {
   cancelDownload(fileName: string): Promise<boolean>;
 
   // Not init/release: those selectors are reserved by Objective-C memory management
-  /** Loads a ggml model from an absolute path and warms it up. */
+  /** Loads a ggml or TinyASR model (told apart by its contents) from an absolute path and warms it up. */
   loadModel(modelPath: string): Promise<void>;
   isInitialized(): boolean;
   releaseModel(): Promise<void>;

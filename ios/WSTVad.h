@@ -2,7 +2,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Silero VAD v5 via whisper.cpp's ggml port. Feed consecutive 512-sample (32 ms, 16 kHz) chunks.
+/// Silero VAD v5, run by TinyASR. Feed consecutive 512-sample (32 ms, 16 kHz) chunks.
 /// Not thread-safe: use from one serial queue.
 @interface WSTVad : NSObject
 

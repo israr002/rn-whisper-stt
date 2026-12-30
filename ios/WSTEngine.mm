@@ -36,14 +36,25 @@ static void WSTLog(enum ggml_log_level level, const char *text, void *) {
   }
 }
 
-/// Performance cores only: ggml's thread pool waits on its slowest thread
-static int WSTThreadCount(void) {
+int WSTThreadCount(void) {
   int pcores = 0;
   size_t size = sizeof(pcores);
   if (sysctlbyname("hw.perflevel0.physicalcpu", &pcores, &size, NULL, 0) != 0 || pcores <= 0) {
     pcores = (int)NSProcessInfo.processInfo.activeProcessorCount / 2;
   }
   return MAX(1, MIN(4, pcores));
+}
+
+WSTModelFormat WSTModelFormatOfFile(NSString *path) {
+  NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:path];
+  NSData *head = [handle readDataOfLength:4];
+  [handle closeFile];
+  if (head.length != 4) return WSTModelFormatUnknown;
+  // ggml's magic 0x67676d6c, stored little-endian
+  if (memcmp(head.bytes, "lmgg", 4) == 0) return WSTModelFormatWhisper;
+  // "TZF" and the format version, e.g. "TZF6"
+  if (memcmp(head.bytes, "TZF", 3) == 0) return WSTModelFormatTinyAsr;
+  return WSTModelFormatUnknown;
 }
 
 // Hindi and Urdu sound almost the same, and Whisper often writes Hindi speech in Urdu (Arabic)
@@ -206,7 +217,23 @@ static struct whisper_context *LoadContext(NSString *path, bool gpu) {
   return _multilingual;
 }
 
-+ (BOOL)supportsLanguage:(NSString *)code {
+- (NSString *)defaultLanguage {
+  return @"en";
+}
+
+- (nullable NSArray<NSString *> *)languages {
+  return nil;
+}
+
+- (nullable NSString *)loadError {
+  return nil;
+}
+
+- (BOOL)canRetryIfEmpty {
+  return NO;
+}
+
+- (BOOL)supportsLanguage:(NSString *)code {
   return [code isEqualToString:@"auto"] || whisper_lang_id(code.UTF8String) >= 0;
 }
 
@@ -230,7 +257,7 @@ static struct whisper_context *LoadContext(NSString *path, bool gpu) {
   // Warm-up: the first run compiles Metal pipelines and allocates compute buffers
   CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
   std::vector<float> silence(kSampleRate, 0.0f);
-  [self transcribe:silence.data() count:(int)silence.size() prompt:nil language:@"en" runId:0];
+  [self transcribe:silence.data() count:(int)silence.size() prompt:nil language:@"en" runId:0 retryIfEmpty:NO];
   NSLog(@"[WhisperStt] warmup=%.0fms threads=%d", (CFAbsoluteTimeGetCurrent() - t) * 1000, WSTThreadCount());
   return YES;
 }
@@ -332,7 +359,8 @@ static struct whisper_context *LoadContext(NSString *path, bool gpu) {
                             count:(int)count
                            prompt:(nullable NSString *)prompt
                          language:(NSString *)language
-                            runId:(int)runId {
+                            runId:(int)runId
+                     retryIfEmpty:(BOOL)retryIfEmpty {
   if (!_path) return @"";
   // English-only models have no language tokens: anything but "en" would fail
   NSString *lang = !_multilingual || [language isEqualToString:@"auto"] ? @"en" : language;
@@ -369,7 +397,7 @@ static struct whisper_context *LoadContext(NSString *path, bool gpu) {
       _gpuFailed = true;
       whisper_free(_gpuCtx);
       _gpuCtx = NULL;
-      return [self transcribe:samples count:count prompt:prompt language:language runId:runId];
+      return [self transcribe:samples count:count prompt:prompt language:language runId:runId retryIfEmpty:retryIfEmpty];
     }
     if (!LooksLikeLoop(text, count)) return Trimmed(text);
     if (audioCtx == 0) return Trimmed(CutLoop(text, count)); // even the full window looped

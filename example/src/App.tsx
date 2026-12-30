@@ -43,14 +43,14 @@ const PARAGRAPH_PAUSE_MS = 2000;
 // A paragraph this long also breaks at the next sentence end, so a monologue isn't one block
 const PARAGRAPH_MAX_WORDS = 80;
 
-// English uses the English-only model (faster, more accurate for English); other languages need
-// a multilingual one. Each model (~82 MB) downloads the first time its mode is picked.
+// Each model downloads the first time one of its modes is picked: about 32 MB for TinyASR, 82 MB for
+// Whisper "base". Only multilingual Whisper models can detect the language.
 const MODES = [
-  { label: 'English', model: 'base.en', language: 'en' },
-  { label: 'Spanish', model: 'base', language: 'es' },
-  { label: 'Hindi', model: 'base', language: 'hi' },
-  { label: 'Hindi (small, 264 MB)', model: 'small', language: 'hi' },
-  { label: 'Auto-detect', model: 'base', language: 'auto' },
+  { label: 'English', model: 'tinyasr-en-es', language: 'en' },
+  { label: 'Hindi', model: 'tinyasr-hi-ur', language: 'hi' },
+  { label: 'Spanish', model: 'tinyasr-en-es', language: 'es' },
+  { label: 'English (Whisper)', model: 'base.en', language: 'en' },
+  { label: 'Auto-detect (Whisper)', model: 'base', language: 'auto' },
 ] as const;
 
 async function requestPermissions(): Promise<boolean> {

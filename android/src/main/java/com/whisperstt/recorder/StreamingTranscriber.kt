@@ -16,6 +16,7 @@ import android.util.Log
 import androidx.core.app.ActivityCompat
 import com.whisperstt.LogText
 import com.whisperstt.vad.SileroVad
+import com.whisperstt.whisperengine.CpuCores
 import com.whisperstt.whisperengine.IWhisperEngine
 import java.io.BufferedInputStream
 import java.io.Closeable
@@ -331,6 +332,9 @@ class StreamingTranscriber(
         private var active = false
         private var inSpeech = false
         private var speechMs = 0
+        // VAD score summed over this utterance's speech chunks: see surelySpeech
+        private var speechProbSum = 0f
+        private var speechChunks = 0
         private var trailingSilenceMs = 0
         private var segmentId = 0
         private var lastPartialAt = 0L
@@ -388,6 +392,8 @@ class StreamingTranscriber(
                     segmentId++
                     length = 0
                     speechMs = 0
+                    speechProbSum = 0f
+                    speechChunks = 0
                     trailingSilenceMs = 0
                     speechEnd = 0
                     submittedSpeechEnd = -1
@@ -411,6 +417,8 @@ class StreamingTranscriber(
             inSpeech = if (inSpeech) prob >= config.silenceThreshold else prob >= config.speechThreshold
             if (inSpeech) {
                 speechMs += chunkMs
+                speechProbSum += prob
+                speechChunks++
                 trailingSilenceMs = 0
                 speechEnd = length
             } else {
@@ -430,6 +438,8 @@ class StreamingTranscriber(
                 // time, and cancelling there wasted 68 s of 267 s of compute in a 5-minute session
                 // ("small", Dimensity 7200). Only the end of the utterance cancels (above)
                 return
+            } else if (finalsOnly()) {
+                return
             } else if (!inSpeech && trailingSilenceMs >= config.speculativeSilenceMs &&
                 speechMs >= config.minSpeechMs && submittedSpeechEnd != speechEnd
             ) {
@@ -443,12 +453,35 @@ class StreamingTranscriber(
             }
         }
 
+        private var finalsOnlyNow = false
+        private var finalsOnlyCheckedAt = 0L
+
+        /** See [IWhisperEngine.finalsOnlyOnSlowCores]; the cores are looked up at most twice a second. */
+        private fun finalsOnly(): Boolean {
+            if (!engine.finalsOnlyOnSlowCores) return false
+            val now = SystemClock.elapsedRealtime()
+            if (now - finalsOnlyCheckedAt >= 500) {
+                finalsOnlyCheckedAt = now
+                finalsOnlyNow = CpuCores.confinedToSlowCores()
+            }
+            return finalsOnlyNow
+        }
+
         // `live`: a partial during speech, cancelled once speech ends (see liveRunId)
         private fun submitted(end: Int, isFinal: Boolean, live: Boolean = false) {
             lastPartialAt = SystemClock.elapsedRealtime()
             submittedSpeechEnd = speechEnd
-            submit(segmentId, audio.copyOf(end.coerceIn(1, length)), isFinal, speechEnd, live)
+            submit(segmentId, audio.copyOf(end.coerceIn(1, length)), isFinal, speechEnd, live, isFinal && surelySpeech())
         }
+
+        /**
+         * Enough speech, scored high enough, to ask the engine to try again when it returns no text.
+         * On 543 utterances cut from ESC-50 noise, TinyASR's second try without this check invented
+         * Hindi for 201; with it, 31 (24 without a second try). It still filled in 7 of the 9
+         * noisy Hindi phone calls that had come back empty.
+         */
+        private fun surelySpeech() =
+            speechMs >= RETRY_MIN_SPEECH_MS && speechChunks > 0 && speechProbSum / speechChunks >= RETRY_MIN_PROB
 
         private var cancelledRunId = 0
 
@@ -525,9 +558,8 @@ class StreamingTranscriber(
     private val autoDetect = engine.isMultilingual && (config.language == null || config.language == "auto") &&
         config.languages?.size != 1
     private val fixedLanguage = when {
-        !engine.isMultilingual -> "en"
         config.language != null && config.language != "auto" -> config.language
-        else -> config.languages?.singleOrNull() ?: "en"
+        else -> config.languages?.singleOrNull() ?: engine.defaultLanguage
     }
     private var lockedId = -1
     private var lockedLanguage = ""
@@ -555,7 +587,7 @@ class StreamingTranscriber(
         return guess.language
     }
 
-    private fun submit(segmentId: Int, samples: FloatArray, isFinal: Boolean, speechEnd: Int, live: Boolean) {
+    private fun submit(segmentId: Int, samples: FloatArray, isFinal: Boolean, speechEnd: Int, live: Boolean, retryIfEmpty: Boolean) {
         val queuedAt = SystemClock.elapsedRealtime()
         workerBusy.set(true)
         worker.execute {
@@ -565,12 +597,14 @@ class StreamingTranscriber(
             val startedAt = SystemClock.elapsedRealtime()
             try {
                 // A partial that already covered every speech chunk is as good as a fresh run
-                val reuse = isFinal && cachedId == segmentId && cachedSpeechEnd >= speechEnd
+                // (unless it found nothing and the engine can try harder)
+                val reuse = isFinal && cachedId == segmentId && cachedSpeechEnd >= speechEnd &&
+                    !(retryIfEmpty && engine.canRetryIfEmpty && cachedText.isEmpty())
                 val language = if (reuse) cachedLanguage else languageFor(segmentId, samples, live)
                 val text = if (reuse) {
                     cachedText
                 } else {
-                    engine.transcribeSamples(samples, config.prompt, language, runId)?.trim() ?: run {
+                    engine.transcribeSamples(samples, config.prompt, language, runId, retryIfEmpty)?.trim() ?: run {
                         Log.i(TAG, "#$segmentId partial cancelled after ${SystemClock.elapsedRealtime() - queuedAt}ms")
                         return@execute
                     }
@@ -613,6 +647,9 @@ class StreamingTranscriber(
         private const val LOUD_OVER_FLOOR = 3f
         private const val MIN_LOUD_RMS = 0.01f
         private const val LOOK_BACK_MARGIN_CHUNKS = 6 // ~190 ms before the first evidence
+        // See surelySpeech
+        private const val RETRY_MIN_SPEECH_MS = 1000
+        private const val RETRY_MIN_PROB = 0.8f
         const val SAMPLE_RATE = 16000
     }
 }

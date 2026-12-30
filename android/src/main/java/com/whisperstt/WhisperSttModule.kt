@@ -14,15 +14,23 @@ import com.facebook.react.modules.core.PermissionAwareActivity
 import com.whisperstt.recorder.RecordingService
 import com.whisperstt.recorder.StreamingTranscriber
 import com.whisperstt.whisperengine.IWhisperEngine
+import com.whisperstt.whisperengine.ModelFormat
+import com.whisperstt.whisperengine.TinyAsrEngine
 import com.whisperstt.whisperengine.WhisperCppEngine
+import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val LOG_TAG = "WhisperStt"
 
 class WhisperSttModule(reactContext: ReactApplicationContext) :
   NativeWhisperSttSpec(reactContext) {
 
-  private val engine: IWhisperEngine = WhisperCppEngine()
+  // Replaced (on the worker) when a model of the other engine is loaded
+  @Volatile private var engine: IWhisperEngine = WhisperCppEngine()
+  // Loads and releases not finished yet. Recording can't start meanwhile: it would hold on to an
+  // engine that is about to be freed
+  private val engineChanges = AtomicInteger(0)
   private val models = ModelDownloader(reactContext)
 
   // Single thread: model init, then every transcription job, strictly in order
@@ -31,6 +39,8 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
   private val downloads = Executors.newSingleThreadExecutor { Thread(it, "WhisperDownload") }
 
   @Volatile private var transcriber: StreamingTranscriber? = null
+  // The last stopRecording(), while it still transcribes the end of the recording
+  @Volatile private var stopping: Thread? = null
   private var usingService = false
   private val finalSegments = sortedMapOf<Int, String>()
 
@@ -38,10 +48,10 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
 
   // --- Models ---------------------------------------------------------------------------------
 
-  override fun downloadModel(url: String, fileName: String, promise: Promise) {
+  override fun downloadModel(url: String, fileName: String, sha256: String?, promise: Promise) {
     downloads.execute {
       try {
-        val file = models.find(fileName) ?: models.download(url, fileName) { written, total ->
+        val file = models.find(fileName) ?: models.download(url, fileName, sha256) { written, total ->
           emit(EVENT_DOWNLOAD_PROGRESS, Arguments.createMap().apply {
             putString("fileName", fileName)
             putDouble("bytesWritten", written.toDouble())
@@ -80,12 +90,25 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
 
   override fun loadModel(modelPath: String, promise: Promise) {
     if (transcriber != null) return promise.reject(E_ALREADY_RECORDING, "Stop recording before loading a model")
-    worker.execute {
-      if (engine.initialize(modelPath)) {
+    changeEngine(promise) {
+      val next = engineFor(modelPath)
+      if (next !== engine) engine.release() // before loading, so both models are never in memory
+      engine = next
+      if (next.initialize(modelPath)) {
         promise.resolve(null)
       } else {
-        promise.reject(E_MODEL, "Failed to load model at $modelPath")
+        promise.reject(E_MODEL, "Failed to load model at $modelPath" + (next.loadError?.let { ": $it" } ?: ""))
       }
+    }
+  }
+
+  /** The engine for this model file, reusing the current one when it fits. */
+  private fun engineFor(modelPath: String): IWhisperEngine {
+    val current = engine
+    return if (ModelFormat.of(File(modelPath)) == ModelFormat.TINYASR) {
+      current as? TinyAsrEngine ?: TinyAsrEngine(reactApplicationContext)
+    } else {
+      current as? WhisperCppEngine ?: WhisperCppEngine()
     }
   }
 
@@ -93,15 +116,40 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
 
   override fun releaseModel(promise: Promise) {
     if (transcriber != null) return promise.reject(E_ALREADY_RECORDING, "Stop recording before releasing the model")
-    worker.execute {
+    changeEngine(promise) {
       engine.release()
       promise.resolve(null)
     }
   }
 
+  /** Runs [change] on the worker, after a stopRecording() that is still finishing. */
+  private fun changeEngine(promise: Promise, change: () -> Unit) {
+    engineChanges.incrementAndGet()
+    val job = Runnable {
+      try {
+        change()
+      } catch (e: Exception) {
+        Log.e(LOG_TAG, "Changing the model failed", e)
+        promise.reject(E_MODEL, e.message ?: "Failed to change the model", e)
+      } finally {
+        engineChanges.decrementAndGet()
+      }
+    }
+    val finishing = stopping?.takeIf { it.isAlive } ?: return worker.execute(job)
+    // Not on the worker: stopRecording() waits for it
+    Thread {
+      finishing.join()
+      runCatching { worker.execute(job) } // the module may be gone by now
+    }.start()
+  }
+
   // --- Recording ------------------------------------------------------------------------------
 
   override fun startRecording(options: ReadableMap, promise: Promise) {
+    if (engineChanges.get() > 0) {
+      return promise.reject(E_NOT_INITIALIZED, "The model is still loading: wait for init() to finish before startRecording()")
+    }
+    val engine = engine
     if (!engine.isInitialized) return promise.reject(E_NOT_INITIALIZED, "Call init() before startRecording()")
     if (transcriber != null) return promise.reject(E_ALREADY_RECORDING, "Already recording")
     val audioFile = options.string("audioFile")?.takeIf { it.isNotBlank() }
@@ -114,14 +162,7 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
     // `language` may be "auto"; `languages` (the candidates for detection) must be real codes
     val language = languageOption(options)
     val candidates = languagesOption(options).orEmpty()
-    val unknown = listOfNotNull(language).filterNot { engine.supportsLanguage(it) } +
-      candidates.filter { it == "auto" || !engine.supportsLanguage(it) }
-    unknown.firstOrNull()?.let {
-      return promise.reject(E_RECORDING, "Unknown language '$it'. Use Whisper codes such as \"en\", \"de\" or \"hi\" (\"auto\" only as `language`)")
-    }
-    (listOfNotNull(language) + candidates).firstOrNull { it != "en" && it != "auto" && !engine.isMultilingual }?.let {
-      return promise.reject(E_MODEL, "The loaded model is English-only. Load a multilingual model (\"tiny\", \"base\" or \"small\") to use language '$it'")
-    }
+    languageProblem(engine, language, candidates)?.let { (code, message) -> return promise.reject(code, message) }
 
     // Android 14+ refuses a microphone foreground service without RECORD_AUDIO (only possible here
     // with audioFile) or while the app is in the background; the refusal is thrown inside the
@@ -160,7 +201,7 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
   override fun stopRecording(promise: Promise) {
     val t = transcriber ?: return promise.resolve("")
     transcriber = null
-    Thread {
+    stopping = Thread {
       try {
         t.stop()
         val text = synchronized(finalSegments) { finalSegments.values.filter { it.isNotEmpty() }.joinToString(" ") }
@@ -170,7 +211,7 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
       } finally {
         if (usingService) RecordingService.stop(reactApplicationContext)
       }
-    }.start()
+    }.also { it.start() }
   }
 
   override fun isRecording(): Boolean = transcriber != null
@@ -245,6 +286,26 @@ class WhisperSttModule(reactContext: ReactApplicationContext) :
     val info = ActivityManager.RunningAppProcessInfo()
     ActivityManager.getMyMemoryState(info)
     return info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+  }
+
+  /** Why the loaded model can't record with these language options, as (error code, message), or null. */
+  private fun languageProblem(engine: IWhisperEngine, language: String?, candidates: List<String>): Pair<String, String>? {
+    engine.languages?.let { available -> // TinyASR: exactly one language per recording
+      if (language == "auto" || (language == null && candidates.size > 1)) {
+        return E_MODEL to "The loaded model can't detect the language. Set `language` to one of: ${available.joinToString()}"
+      }
+      val wanted = language ?: candidates.firstOrNull() ?: return null
+      return if (engine.supportsLanguage(wanted)) null
+        else E_MODEL to "The loaded model doesn't have language '$wanted'. It has: ${available.joinToString()}"
+    }
+    val unknown = listOfNotNull(language).filterNot { engine.supportsLanguage(it) } +
+      candidates.filter { it == "auto" || !engine.supportsLanguage(it) }
+    unknown.firstOrNull()?.let {
+      return E_RECORDING to "Unknown language '$it'. Use Whisper codes such as \"en\", \"de\" or \"hi\" (\"auto\" only as `language`)"
+    }
+    return (listOfNotNull(language) + candidates).firstOrNull { it != "en" && it != "auto" && !engine.isMultilingual }?.let {
+      E_MODEL to "The loaded model is English-only. Load a multilingual model (\"tiny\", \"base\" or \"small\") to use language '$it'"
+    }
   }
 
   private fun languageOption(o: ReadableMap): String? = o.string("language")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }

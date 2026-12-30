@@ -118,8 +118,8 @@ import {
 } from 'react-native-whisper-stt';
 
 // 1. Download the model once (~44 MB, cached in app storage) and load it
-await downloadModel('tiny.en', (e) => console.log(`${Math.round(e.progress * 100)}%`));
-await init({ model: 'tiny.en' });
+await downloadModel('tinyasr-en-es', (e) => console.log(`${Math.round(e.progress * 100)}%`));
+await init({ model: 'tinyasr-en-es' });
 
 // 2. Listen for results
 const sub = addTranscriptListener(({ id, text, isFinal }) => {
@@ -146,7 +146,7 @@ See [`example/src/App.tsx`](example/src/App.tsx) for a complete app.
 | `cancelDownload(model)` | Cancels a running download: `downloadModel()` rejects with `E_CANCELLED`, and the partial file is deleted. |
 | `getModelPath(model?)` | Path of a downloaded model, or `null`. |
 | `deleteModel(model)` | Deletes a downloaded model (and cancels a download of it in progress). |
-| `init({ model?, modelPath? })` | Loads a registry model (default `tiny.en`) or your own ggml file. |
+| `init({ model?, modelPath? })` | Loads a registry model (default `tinyasr-en-es`) or your own ggml file. |
 | `isInitialized()` | Whether a model is loaded. |
 | `release()` | Frees the model. |
 | `requestMicrophonePermission()` | Asks for microphone access if not decided yet; resolves with whether it's granted. |
@@ -221,7 +221,8 @@ Three sentences per language, so these are rough figures. Android phones get the
 
 | Model | Size | Notes |
 |---|---|---|
-| `tiny.en` (default) | 44 MB | Fastest. Good for most live transcription on Android, and the one to use on older phones. |
+| `tinyasr-en-es` (default) | 32 MB | TinyASR, for English or Spanish. About as accurate as `base.en` in English on our test recording. |
+| `tiny.en` | 44 MB | Fastest. Good for most live transcription on Android, and the one to use on older phones. |
 | `base.en` | 82 MB | Noticeably better with names and accents, and fewer repetition glitches. On iPhones (Metal) it runs about as fast as `tiny.en`; on Android CPUs ~1.5–2× slower. |
 | `tiny` / `base` / `small` | 44 / 82 / 264 MB | Multilingual (99 languages), see [Languages](#languages). Slightly worse at English than the `.en` model of the same size. |
 
@@ -325,6 +326,8 @@ git clone --recursive https://github.com/israr002/rn-whisper-stt.git
 # or, in an existing clone:
 git submodule update --init
 yarn
+# Builds TinyASR for both platforms (needs Rust: brew install rustup, and an Android NDK)
+yarn build:tinyasr
 yarn example android
 # iOS: builds whisper.cpp into ios/Frameworks/whisper.xcframework first (needs cmake: brew install cmake)
 yarn build:ios-whisper
@@ -336,9 +339,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-MIT. Bundled and downloaded components:
+MIT. Bundled and downloaded components (notices to include in your app: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)):
 
 - [whisper.cpp](https://github.com/ggml-org/whisper.cpp): MIT
-- [Silero VAD](https://github.com/snakers4/silero-vad) (`silero_vad.onnx` on Android, `ggml-silero-v5.1.2.bin` on iOS): MIT
+- [TinyASR](https://github.com/dkaraush/tinyasr) and its [models](https://huggingface.co/TelegramMessenger/TinyASR): Apache-2.0
+- [Silero VAD](https://github.com/snakers4/silero-vad) (`silero_vad.onnx`): MIT
 - [OpenAI Whisper](https://github.com/openai/whisper) model weights: MIT
 - [ONNX Runtime](https://github.com/microsoft/onnxruntime) (Android): MIT

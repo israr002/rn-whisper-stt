@@ -20,9 +20,12 @@ import {
 export type BenchParams = {
   file?: string;
   seconds?: number;
+  /** A registry name, or the absolute path of a model file */
   model?: string;
   /** Comma-separated candidate languages, e.g. "de,hi,es"; omit for English only */
   languages?: string;
+  /** One fixed language, e.g. "hi" (what the TinyASR models need) */
+  language?: string;
   /** "1": run with the microphone foreground service, as a real background session does */
   fgs?: string;
 };
@@ -62,10 +65,13 @@ export default function Bench(params: BenchParams) {
         ? params.languages.split(',').filter(Boolean)
         : undefined;
       try {
-        setStatus(`Downloading ${model}…`);
-        await downloadModel(model);
+        const isPath = model.startsWith('/');
+        if (!isPath) {
+          setStatus(`Downloading ${model}…`);
+          await downloadModel(model);
+        }
         const loadStart = Date.now();
-        await init({ model });
+        await init(isPath ? { modelPath: model } : { model });
         const loadMs = Date.now() - loadStart;
 
         const finals: object[] = [];
@@ -105,6 +111,7 @@ export default function Bench(params: BenchParams) {
           ...(file === 'mic' ? {} : { audioFile: file }),
           foregroundService: params.fgs === '1',
           ...(languages ? { language: 'auto', languages } : {}),
+          ...(params.language ? { language: params.language } : {}),
         });
         await new Promise<void>((r) => setTimeout(r, seconds * 1000));
         const stopStart = Date.now();
