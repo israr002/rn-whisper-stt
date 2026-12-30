@@ -1,12 +1,12 @@
 {
-  "name": "react-native-whisper-stt",
+  "name": "tinyasr.rn",
   "version": "0.1.0",
-  "description": "Real-time, on-device speech-to-text for React Native with whisper.cpp",
+  "description": "Real-time, offline speech-to-text for React Native that keeps going with the screen locked, powered by TinyASR",
   "main": "./lib/module/index.js",
   "types": "./lib/typescript/src/index.d.ts",
   "exports": {
     ".": {
-      "react-native-whisper-stt-source": "./src/index.tsx",
+      "tinyasr.rn-source": "./src/index.tsx",
       "types": "./lib/typescript/src/index.d.ts",
       "default": "./lib/module/index.js"
     },
@@ -17,37 +17,11 @@
     "lib",
     "android",
     "ios",
-    "scripts/build-ios-whisper.sh",
+    "assets",
     "scripts/build-tinyasr.sh",
-    "!ios/build-whisper",
     "!ios/build-tinyasr",
     "THIRD_PARTY_NOTICES.md",
     "cpp",
-    "!cpp/whisper.cpp/examples",
-    "!cpp/whisper.cpp/models",
-    "!cpp/whisper.cpp/tests",
-    "!cpp/whisper.cpp/bindings",
-    "!cpp/whisper.cpp/samples",
-    "!cpp/whisper.cpp/scripts",
-    "!cpp/whisper.cpp/media",
-    "!cpp/whisper.cpp/ci",
-    "!cpp/whisper.cpp/grammars",
-    "!cpp/whisper.cpp/ggml/src/ggml-cuda",
-    "!cpp/whisper.cpp/ggml/src/ggml-vulkan",
-    "!cpp/whisper.cpp/ggml/src/ggml-sycl",
-    "!cpp/whisper.cpp/ggml/src/ggml-cann",
-    "!cpp/whisper.cpp/ggml/src/ggml-musa",
-    "!cpp/whisper.cpp/ggml/src/ggml-hip",
-    "!cpp/whisper.cpp/ggml/src/ggml-opencl",
-    "!cpp/whisper.cpp/ggml/src/ggml-kompute",
-    "!cpp/whisper.cpp/ggml/src/ggml-rpc",
-    "!cpp/whisper.cpp/ggml/src/ggml-webgpu",
-    "!cpp/whisper.cpp/ggml/src/ggml-zdnn",
-    "!cpp/whisper.cpp/ggml/src/ggml-openvino",
-    "!cpp/whisper.cpp/ggml/src/ggml-virtgpu",
-    "!cpp/whisper.cpp/ggml/src/ggml-hexagon",
-    "!cpp/whisper.cpp/ggml/src/ggml-zendnn",
-    "!cpp/whisper.cpp/ggml/src/ggml-et",
     "*.podspec",
     "react-native.config.js",
     "app.plugin.js",
@@ -63,22 +37,21 @@
     "!**/.*"
   ],
   "scripts": {
-    "example": "yarn workspace react-native-whisper-stt-example",
+    "example": "yarn workspace tinyasr.rn-example",
     "clean": "del-cli android/build example/android/build example/android/app/build example/ios/build lib",
-    "prepare": "bob build && scripts/build-ios-whisper.sh",
+    "prepare": "bob build",
     "prepublishOnly": "scripts/build-tinyasr.sh",
     "typecheck": "tsc",
     "lint": "eslint \"**/*.{js,ts,tsx}\"",
-    "build:ios-whisper": "scripts/build-ios-whisper.sh --force",
     "build:tinyasr": "scripts/build-tinyasr.sh"
   },
   "keywords": [
     "react-native",
-    "whisper",
-    "whisper.cpp",
+    "tinyasr",
     "speech-to-text",
     "stt",
     "speech-recognition",
+    "asr",
     "transcription",
     "on-device",
     "offline",
@@ -89,14 +62,14 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/israr002/rn-whisper-stt.git"
+    "url": "git+https://github.com/israr002/tinyasr.rn.git"
   },
   "author": "Israr Khan <israr002khan@gmail.com> (https://github.com/israr002)",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/israr002/rn-whisper-stt/issues"
+    "url": "https://github.com/israr002/tinyasr.rn/issues"
   },
-  "homepage": "https://github.com/israr002/rn-whisper-stt#readme",
+  "homepage": "https://github.com/israr002/tinyasr.rn#readme",
   "publishConfig": {
     "registry": "https://registry.npmjs.org/"
   },
@@ -146,11 +119,11 @@
     ]
   },
   "codegenConfig": {
-    "name": "WhisperSttSpec",
+    "name": "TinyAsrRnSpec",
     "type": "modules",
     "jsSrcsDir": "src",
     "android": {
-      "javaPackageName": "com.whisperstt"
+      "javaPackageName": "com.tinyasrrn"
     }
   },
   "prettier": {

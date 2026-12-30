@@ -11,7 +11,7 @@
 
     <application>
         <service
-            android:name="com.whisperstt.recorder.RecordingService"
+            android:name="com.tinyasrrn.recorder.RecordingService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
     </application>

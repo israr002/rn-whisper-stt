@@ -84,13 +84,10 @@ nitrogen/
 .metro-health-check*
 /coverage
 
-# Built by scripts/build-ios-whisper.sh
-ios/Frameworks/
-ios/build-whisper/
-
 # Local device builds (xcodebuild -derivedDataPath)
 example/ios/build-device/
 
-# Built by scripts/build-tinyasr.sh (also ios/Frameworks/tinyasr.xcframework)
+# Built by scripts/build-tinyasr.sh
 android/tinyasr/
+ios/Frameworks/
 ios/build-tinyasr/

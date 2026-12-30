@@ -1,0 +1,140 @@
+package com.tinyasrrn.engine
+
+import android.content.Context
+import android.os.SystemClock
+import android.util.Log
+import java.io.File
+
+data class LanguageGuess(val language: String, val probability: Float)
+
+/**
+ * Turns one utterance into text with TinyASR (Apache-2.0, https://github.com/dkaraush/tinyasr), and
+ * tells its language with tinylid, which is part of it.
+ *
+ * Each utterance goes through its file API. Its own live mode isn't used: it keeps two slow cores
+ * busy, and our segmenter already does its job.
+ *
+ * Not thread-safe: use from the worker thread, except the properties.
+ */
+class TinyAsrEngine(private val context: Context) {
+    @Volatile private var ptr = 0L
+    private var detector = 0L // loaded when first needed
+
+    /** Codes the loaded model can transcribe, its main one first. */
+    @Volatile var languages: List<String> = emptyList()
+        private set
+
+    /** Why the last [initialize] failed, if known. */
+    @Volatile var loadError: String? = null
+        private set
+
+    val isInitialized: Boolean get() = ptr != 0L
+
+    /** Used when the app names no language. */
+    val defaultLanguage: String get() = languages.firstOrNull() ?: "en"
+
+    fun supportsLanguage(code: String): Boolean = languages.any { it.equals(code, ignoreCase = true) }
+
+    /** [modelPath]: absolute path of an unpacked .tzf file. */
+    fun initialize(modelPath: String): Boolean {
+        release()
+        loadError = null
+        if (!File(modelPath).isFile) {
+            loadError = "no such file"
+            return false
+        }
+        if (!libraryLoaded) {
+            loadError = "TinyASR isn't included in this build for this device's processor type"
+            return false
+        }
+        // Its loader insists on a voice-detection model file, although we do our own detection.
+        // It is read once, so the copy isn't kept
+        var vad: File? = null
+        try {
+            vad = File.createTempFile("tinyasr-vad", ".onnx", context.cacheDir)
+            context.assets.open("silero_vad.onnx").use { input -> vad.outputStream().use { input.copyTo(it) } }
+            val loaded = nativeLoad(modelPath, vad.absolutePath)
+            languages = nativeLanguages(loaded).toList()
+            ptr = loaded // last: isInitialized is read on other threads
+            // Warm-up: the first run allocates buffers and starts the threads
+            val t = SystemClock.elapsedRealtime()
+            transcribe(FloatArray(SAMPLE_RATE), defaultLanguage)
+            Log.i(TIMING_TAG, "warmup=${SystemClock.elapsedRealtime() - t}ms threads=${CpuCores.threadsForNow()}")
+            return true
+        } catch (e: Exception) {
+            Log.e(TIMING_TAG, "Could not load the model", e)
+            release()
+            loadError = e.message
+            return false
+        } finally {
+            vad?.delete()
+        }
+    }
+
+    /**
+     * Which of [candidates] is spoken in 16kHz mono PCM. The likeliest one is returned even when it is
+     * none of them: `probability` is then low. Null when it can't tell at all.
+     */
+    fun detectLanguage(samples: FloatArray, candidates: List<String>): LanguageGuess? {
+        val t0 = SystemClock.elapsedRealtime()
+        if (detector == 0L) {
+            detector = nativeLoadDetector(context.assets.open("tinylid.bin").use { it.readBytes() }, CpuCores.threadsForNow())
+            if (detector == 0L) {
+                Log.e(TIMING_TAG, "Could not load the language detection model")
+                return null
+            }
+        }
+        val probability = FloatArray(1)
+        val code = nativeDetect(detector, samples, candidates.joinToString(","), probability)
+        Log.i(TIMING_TAG, "language=$code p=${"%.2f".format(probability[0])} audio=${samples.size / 16}ms " +
+            "total=${SystemClock.elapsedRealtime() - t0}ms")
+        return code?.let { LanguageGuess(it, probability[0]) }
+    }
+
+    /**
+     * 16kHz mono PCM in [-1, 1]. [hint]: names and terms to prefer. [retryIfEmpty]: there surely was
+     * speech, so try harder before returning no text. A run can't be stopped.
+     */
+    fun transcribe(samples: FloatArray, language: String, hint: String? = null, retryIfEmpty: Boolean = false): String {
+        check(ptr != 0L) { "No model loaded" } // the native code doesn't check
+        val t0 = SystemClock.elapsedRealtime()
+        val threads = CpuCores.threadsForNow()
+        val retried = BooleanArray(1)
+        val text = String(
+            nativeTranscribe(ptr, samples, threads, language, hint.orEmpty().toByteArray(), retryIfEmpty, retried),
+            Charsets.UTF_8,
+        )
+        Log.i(TIMING_TAG, "audio=${samples.size / 16}ms total=${SystemClock.elapsedRealtime() - t0}ms " +
+            "threads=$threads lang=$language" + if (retried[0]) " retried" else "")
+        return text
+    }
+
+    fun release() {
+        if (ptr != 0L) nativeFree(ptr)
+        ptr = 0L
+        if (detector != 0L) nativeFreeDetector(detector)
+        detector = 0L
+        languages = emptyList()
+    }
+
+    private external fun nativeLoad(modelPath: String, vadPath: String): Long
+    private external fun nativeFree(ptr: Long)
+    private external fun nativeLanguages(ptr: Long): Array<String>
+    private external fun nativeTranscribe(
+        ptr: Long, samples: FloatArray, threads: Int, language: String, hint: ByteArray, retryIfEmpty: Boolean, retried: BooleanArray,
+    ): ByteArray
+    private external fun nativeLoadDetector(model: ByteArray, threads: Int): Long
+    private external fun nativeFreeDetector(ptr: Long)
+    private external fun nativeDetect(ptr: Long, samples: FloatArray, candidates: String, probability: FloatArray): String?
+
+    companion object {
+        private const val TIMING_TAG = "TinyAsrTiming"
+        private const val SAMPLE_RATE = 16000
+
+        private val libraryLoaded: Boolean by lazy {
+            runCatching { System.loadLibrary("tinyasrrn") }
+                .onFailure { Log.w(TIMING_TAG, "Native library: ${it.message}") }
+                .isSuccess
+        }
+    }
+}

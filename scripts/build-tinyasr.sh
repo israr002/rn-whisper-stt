@@ -10,11 +10,11 @@
 set -euo pipefail
 
 # The model files in src/index.tsx belong to this version: update them together, along with
-# cpp/tinyasr/tinyasr.h (this script checks it)
+# assets/tinylid.bin and the headers in cpp/tinyasr (this script checks those)
 COMMIT=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
 REPO=https://github.com/dkaraush/tinyasr
 RUST=1.101.0
-IOS_MIN=15.1 # as in build-ios-whisper.sh
+IOS_MIN=15.1 # React Native's minimum
 ANDROID_MIN=24 # as in android/build.gradle
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -35,7 +35,7 @@ ANDROID="arm64-v8a:aarch64-linux-android armeabi-v7a:thumbv7neon-linux-androidea
 IOS="aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios"
 
 # Skip what is already built, from these versions
-VERSION="$COMMIT rust-$RUST vad-$(cksum < "$ROOT/cpp/tinyasr/vad.rs" | cut -d" " -f1)"
+VERSION="$COMMIT rust-$RUST ours-$(cat "$ROOT"/cpp/tinyasr/{vad.rs,transcribe.h,detect.h} "$ROOT/android/src/main/cpp/tinyasrrn.cpp" | cksum | cut -d" " -f1)"
 stamp() { [[ $1 == ios ]] && echo "$ROOT/ios/Frameworks/tinyasr.version" || echo "$ROOT/android/tinyasr/version"; }
 todo=""
 for platform in $WANT; do
@@ -81,8 +81,10 @@ if [[ -z "${TINYASR_SRC:-}" ]]; then
 fi
 [[ "$(git -C "$SRC" rev-parse HEAD)" == "$COMMIT" ]] || { echo "$SRC is not at TinyASR commit $COMMIT" >&2; exit 1; }
 [[ -z "$(git -C "$SRC" status --porcelain)" ]] || { echo "$SRC has local changes" >&2; exit 1; }
-cmp -s "$SRC/include/tinyasr.h" "$ROOT/cpp/tinyasr/tinyasr.h" ||
-  { echo "cpp/tinyasr/tinyasr.h differs from this TinyASR version's header" >&2; exit 1; }
+for header in tinyasr.h tinylid.h; do
+  cmp -s "$SRC/include/$header" "$ROOT/cpp/tinyasr/$header" ||
+    { echo "cpp/tinyasr/$header differs from this TinyASR version's header" >&2; exit 1; }
+done
 
 targets=""
 [[ $todo == *android* ]] && for pair in $ANDROID; do targets="$targets ${pair#*:}"; done
@@ -133,9 +135,9 @@ lib() { echo "$BUILD/target/$1/release/libtinyasr.a"; }
 if [[ $todo == *android* ]]; then
   # Linked into a shared library here rather than in the app's build: under 1 MB instead of the
   # static library's 30. Only the C API is exported, so everything unused is dropped
-  echo '{ global: tinyasr_*; local: *; };' > "$BUILD/exports.map"
-  symbols=$(grep -oE '\btinyasr_[a-z_]+\(' "$ROOT/cpp/tinyasr/transcribe.h" "$ROOT/android/src/main/cpp/tinyasrJNI.cpp" -h |
-    tr -d '(' | sort -u | grep -v tinyasr_utterance)
+  echo '{ global: tinyasr_*; tinylid_*; local: *; };' > "$BUILD/exports.map"
+  symbols=$(grep -ohE '\btiny(asr|lid)_[a-z_]+\(' "$ROOT"/cpp/tinyasr/{transcribe,detect}.h "$ROOT/android/src/main/cpp/tinyasrrn.cpp" |
+    tr -d '(' | sort -u)
   for pair in $ANDROID; do
     abi=${pair%%:*} target=${pair#*:}
     mkdir -p "$ROOT/android/tinyasr/$abi"

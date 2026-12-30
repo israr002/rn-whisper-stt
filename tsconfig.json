@@ -2,14 +2,14 @@
   "compilerOptions": {
     "rootDir": ".",
     "paths": {
-      "react-native-whisper-stt": [
+      "tinyasr.rn": [
         "./src/index"
       ]
     },
     "allowUnreachableCode": false,
     "allowUnusedLabels": false,
     "customConditions": [
-      "react-native-whisper-stt-source",
+      "tinyasr.rn-source",
       "react-native-strict-api"
     ],
     "esModuleInterop": true,

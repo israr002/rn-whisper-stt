@@ -5,8 +5,8 @@ import Bench from './src/Bench';
 import { name as appName } from './app.json';
 
 // Benchmark mode (see src/Bench.tsx). iOS: launch arguments `-bench 1 -benchFile ...`.
-// Android: deep link whispersttbench://run?file=session.wav&seconds=192
-// App test hooks on Android: whispersttbench://app?freshDownload=1&modeIndex=0&prompt=Zerodha
+// Android: deep link tinyasrbench://run?file=session.wav&seconds=192
+// App test hooks on Android: tinyasrbench://app?freshDownload=1&modeIndex=0&prompt=Zerodha
 function iosBenchParams() {
   if (Platform.OS !== 'ios' || !Settings.get('bench')) return null;
   return {
@@ -15,6 +15,7 @@ function iosBenchParams() {
     model: Settings.get('benchModel'),
     languages: Settings.get('benchLanguages'),
     language: Settings.get('benchLanguage'),
+    prompt: Settings.get('prompt'),
   };
 }
 
@@ -31,19 +32,20 @@ function Root() {
           ?.split('&')
           .map((kv) => kv.split('=').map(decodeURIComponent)) ?? []
       );
-      if (url?.startsWith('whispersttbench://app')) {
+      if (url?.startsWith('tinyasrbench://app')) {
         setAppProps({
           freshDownload: q.freshDownload === '1',
           modeIndex: Number(q.modeIndex) || 0,
           prompt: q.prompt || undefined,
         });
-      } else if (url?.startsWith('whispersttbench://')) {
+      } else if (url?.startsWith('tinyasrbench://')) {
         setBench({
           file: q.file,
           seconds: Number(q.seconds),
           model: q.model,
           languages: q.languages,
           language: q.language,
+          prompt: q.prompt,
           fgs: q.fgs,
         });
       }

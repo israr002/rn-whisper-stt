@@ -54,8 +54,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: recursive # whisper.cpp
 
       - name: Setup
         uses: ./.github/actions/setup
@@ -100,14 +98,14 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
 
-      # Build output too (gitignored). The runners have rustup, and an Android NDK
+      # Build output (gitignored). The runners have rustup, and an Android NDK
       - name: Cache TinyASR
         if: env.turbo_cache_hit != 1
         id: tinyasr-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: android/tinyasr
-          key: ${{ runner.os }}-tinyasr-android-${{ hashFiles('scripts/build-tinyasr.sh', 'cpp/tinyasr/*', 'android/src/main/cpp/tinyasrJNI.cpp') }}
+          key: ${{ runner.os }}-tinyasr-android-${{ hashFiles('scripts/build-tinyasr.sh', 'cpp/tinyasr/*', 'android/src/main/cpp/tinyasrrn.cpp') }}
 
       - name: Build TinyASR
         if: env.turbo_cache_hit != 1 && steps.tinyasr-cache.outputs.cache-hit != 'true'
@@ -131,8 +129,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: recursive # whisper.cpp
 
       - name: Setup
         uses: ./.github/actions/setup
@@ -159,26 +155,7 @@ jobs:
         with:
           xcode-version: ${{ env.XCODE_VERSION }}
 
-      # whisper.xcframework is build output (gitignored): build it before pod install, or the
-      # podspec's vendored framework is missing and WhisperStt fails with "'whisper.h' file not found"
-      - name: Get whisper.cpp revision
-        if: env.turbo_cache_hit != 1
-        id: whisper-rev
-        run: echo "rev=$(git rev-parse HEAD:cpp/whisper.cpp)" >> $GITHUB_OUTPUT
-
-      - name: Cache whisper.xcframework
-        if: env.turbo_cache_hit != 1
-        id: whisper-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ios/Frameworks/whisper.xcframework
-          key: ${{ runner.os }}-whisper-xcframework-${{ steps.whisper-rev.outputs.rev }}-${{ hashFiles('scripts/build-ios-whisper.sh') }}
-
-      - name: Build whisper.xcframework
-        if: env.turbo_cache_hit != 1 && steps.whisper-cache.outputs.cache-hit != 'true'
-        run: yarn build:ios-whisper
-
-      # Build output too (gitignored). The runners have rustup, and an Android NDK
+      # Build output (gitignored), needed before pod install. The runners have rustup
       - name: Cache TinyASR
         if: env.turbo_cache_hit != 1
         id: tinyasr-cache
@@ -187,7 +164,7 @@ jobs:
           path: |
             ios/Frameworks/tinyasr.xcframework
             ios/Frameworks/tinyasr.version
-          key: ${{ runner.os }}-tinyasr-ios-${{ hashFiles('scripts/build-tinyasr.sh', 'cpp/tinyasr/*') }}
+          key: ${{ runner.os }}-tinyasr-ios-${{ hashFiles('scripts/build-tinyasr.sh', 'cpp/tinyasr/*', 'android/src/main/cpp/tinyasrrn.cpp') }}
 
       - name: Build TinyASR
         if: env.turbo_cache_hit != 1 && steps.tinyasr-cache.outputs.cache-hit != 'true'

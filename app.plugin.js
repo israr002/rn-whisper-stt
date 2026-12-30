@@ -1,4 +1,4 @@
-// Expo config plugin: `"plugins": ["react-native-whisper-stt"]` in app.json.
+// Expo config plugin: `"plugins": ["tinyasr.rn"]` in app.json.
 //
 // iOS: sets the microphone permission text and, unless backgroundAudio is false, the "audio"
 // background mode so transcription continues in the background or with the screen locked.
@@ -8,7 +8,7 @@
 // Options: { microphonePermission?: string, backgroundAudio?: boolean }
 const DEFAULT_MIC_TEXT = 'Used to transcribe speech on your device.';
 
-module.exports = function withWhisperStt(config, options = {}) {
+module.exports = function withTinyAsrRn(config, options = {}) {
   const { microphonePermission, backgroundAudio = true } = options;
   config.ios = config.ios ?? {};
   const plist = (config.ios.infoPlist = config.ios.infoPlist ?? {});
