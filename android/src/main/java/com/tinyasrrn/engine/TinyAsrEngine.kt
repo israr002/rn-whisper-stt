@@ -35,6 +35,9 @@ class TinyAsrEngine(private val context: Context) {
 
     fun supportsLanguage(code: String): Boolean = languages.any { it.equals(code, ignoreCase = true) }
 
+    /** [code] as the model spells it ("zh-hans": "zh-Hans"), which is what transcripts report. Others unchanged. */
+    fun modelCode(code: String): String = languages.firstOrNull { it.equals(code, ignoreCase = true) } ?: code
+
     /** [modelPath]: absolute path of an unpacked .tzf file. */
     fun initialize(modelPath: String): Boolean {
         release()

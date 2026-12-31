@@ -6,12 +6,14 @@
 - **On-device and offline**: audio never leaves the phone
 - **Small**: a 32 MB model download, and about 1 MB of native code per processor type plus 7 MB of bundled models
 - **Built for long sessions**: keeps transcribing with the app in the background or the screen locked, on Android and iOS, and resumes by itself after a phone call
-- **English, Spanish, French, German, Arabic, Hindi and Urdu**, with optional language detection for each sentence
+- **English, Spanish, French, German, Arabic, Hindi and Urdu**, with optional language detection for each sentence. Models for over 60 more languages can be downloaded too, measured on test sentences in [Performance](#performance)
 - **iOS and Android**, React Native New Architecture (TurboModule)
 
-<img src="https://raw.githubusercontent.com/israr002/tinyasr.rn/main/docs/demo.gif" alt="The example app on an Android phone writing text while someone speaks" width="360">
-
-The example app on a vivo V2231, recorded at real speed. Grey text is still being spoken; black text is final.
+<p align="center">
+  <img width="260" src="https://raw.githubusercontent.com/israr002/tinyasr.rn/main/docs/demo.gif" alt="The example app on an Android phone writing text while someone speaks">
+  <br>
+  <sub>The example app on a vivo V2231 at real speed. Grey text is still being spoken; black text is final.</sub>
+</p>
 
 This is an independent project. It is not made by, or affiliated with, Telegram or the authors of TinyASR. It is also not related to whisper.rn or llama.rn.
 
@@ -34,8 +36,8 @@ mic (16 kHz) → Silero VAD → utterances cut at pauses → TinyASR → partial
 | Recognizer | The system's (Apple, Google), so results vary by device | The same model on every phone |
 | Continuous recognition | `continuous: true`; not on Android 12 and below | Always, on every supported Android version |
 | Offline | Optional; depends on the device and language | Always, after one model download |
-| Languages | Many | Seven, see [Models](#models) |
-| Added download | None | 32 MB per model |
+| Languages | Many | Over 70 in 38 models, see [Models](#models) |
+| Added download | None | 30 to 40 MB per model |
 | Expo | Config plugin, development build | Config plugin, development build |
 
 The calls map closely:
@@ -165,7 +167,7 @@ See [`example/src/App.tsx`](example/src/App.tsx) for a complete app.
 
 | Option | Default | Description |
 |---|---|---|
-| `language` | the model's first | Spoken language: a code of the loaded model (`"en"`, `"es"`, ...), or `"auto"`. See [Languages](#languages). |
+| `language` | the model's first | Spoken language: a code of the loaded model (`"en"`, `"es"`, `"zh-Hans"`, ...), or `"auto"`. See [Languages](#languages). |
 | `languages` | the model's | With `"auto"`: the languages to choose from, e.g. `["en", "es"]`. |
 | `prompt` | none | Names and terms you expect, e.g. `"Israr Khan, Zerodha, Kubernetes"`. See below. |
 | `endSilenceMs` | `700` | Pause that ends an utterance. Lower gives faster finals but more fragmented sentences. |
@@ -204,6 +206,7 @@ await startRecording({ language: 'auto' }); // French or German, detected for ea
 With `"auto"`, each utterance is detected separately, so a conversation can switch languages between sentences, and every transcript event says which language it was transcribed as (`language`). Detection runs on the phone too. When an utterance is too short to tell, the library reuses the last language it detected with confidence.
 
 - It chooses among the loaded model's languages only. To go from, say, English to Hindi, load the other model with `init()`.
+- Some codes are longer than two letters, such as `zh-Hans` and `ku-Sorani`: the [Models](#models) tables list them.
 - **Hindi and Urdu sound almost the same**, and detection confuses them often (about 1 in 4 test sentences). Set `language: 'hi'` or `'ur'` if you can.
 
 ### Error codes
@@ -219,11 +222,56 @@ With `"auto"`, each utterance is detected separately, so a conversation can swit
 | `ar` | Arabic | 31 MB |
 | `hi-ur` | Hindi, Urdu | 32 MB |
 
-They are [TinyASR's models](https://huggingface.co/TelegramMessenger/TinyASR). Models are downloaded at runtime when you call `downloadModel()` (nothing is downloaded automatically) and kept in app storage, excluded from iCloud backup. `onProgress` gets `{ bytesWritten, totalBytes, progress }` for a progress bar; the example app shows one with a cancel button.
+The four models above are the ones tested in depth on phones: long sessions, background recording and timing. These are also available. Each was run on test sentences on a computer, with the results under [Performance](#performance), and Russian, Chinese and Japanese were also checked on an iPhone simulator and two Android phones. Use the code in brackets as `language`; the first one is the default:
+
+| Model | Languages | Download |
+|---|---|---|
+| `am` | Amharic (`am`) | 37 MB |
+| `be` | Belarusian (`be`) | 37 MB |
+| `bg-sr-hr-bs-sl-mk` | Bulgarian (`bg`), Serbian (`sr`), Croatian (`hr`), Bosnian (`bs`), Slovenian (`sl`), Macedonian (`mk`) | 37 MB |
+| `bn` | Bengali (`bn`) | 36 MB |
+| `el` | Greek (`el`) | 36 MB |
+| `en-fa` | English (`en`), Persian (`fa`) | 30 MB |
+| `en-km` | English (`en`), Khmer (`km`) | 30 MB |
+| `en-ru-uk` | English (`en`), Russian (`ru`), Ukrainian (`uk`) | 33 MB |
+| `fa` | Persian (`fa`) | 36 MB |
+| `gu-bn-pa-si-or-as` | Gujarati (`gu`), Bengali (`bn`), Punjabi (`pa`), Sinhala (`si`), Odia (`or`), Assamese (`as`) | 38 MB |
+| `he` | Hebrew (`he`) | 38 MB |
+| `hu-fi-et` | Hungarian (`hu`), Finnish (`fi`), Estonian (`et`) | 38 MB |
+| `id-ms` | Indonesian (`id`), Malay (`ms`) | 31 MB |
+| `ja` | Japanese (`ja`) | 39 MB |
+| `ka-hy` | Georgian (`ka`), Armenian (`hy`) | 37 MB |
+| `kk-ky` | Kazakh (`kk`), Kyrgyz (`ky`) | 38 MB |
+| `ko` | Korean (`ko`) | 38 MB |
+| `ku` | Kurmanji Kurdish (`ku-Kurmanji`), Sorani Kurdish (`ku-Sorani`) | 37 MB |
+| `lt-lv` | Lithuanian (`lt`), Latvian (`lv`) | 37 MB |
+| `mn` | Mongolian (`mn`) | 37 MB |
+| `my` | Burmese (`my`) | 36 MB |
+| `nl-sv-no-da-is-af` | Dutch (`nl`), Swedish (`sv`), Norwegian (`no-Bokmål`), Danish (`da`), Icelandic (`is`), Afrikaans (`af`) | 38 MB |
+| `pl-cs-sk` | Polish (`pl`), Czech (`cs`), Slovak (`sk`) | 32 MB |
+| `ro-sq` | Romanian (`ro`), Albanian (`sq`) | 37 MB |
+| `ta-te-kn-ml` | Tamil (`ta`), Telugu (`te`), Kannada (`kn`), Malayalam (`ml`) | 39 MB |
+| `tg` | Tajik (`tg`) | 37 MB |
+| `th-lo` | Thai (`th`), Lao (`lo`) | 37 MB |
+| `tk` | Turkmen (`tk`) | 37 MB |
+| `tr-az` | Turkish (`tr`), Azerbaijani (`az`) | 31 MB |
+| `tt-ba` | Tatar (`tt`), Bashkir (`ba`) | 38 MB |
+| `uz` | Uzbek (`uz-Latn`), English (`en`) | 34 MB |
+| `vi` | Vietnamese (`vi`) | 37 MB |
+| `yue` | Cantonese (`yue`) | 40 MB |
+| `zh` | Chinese (`zh-Hans`) | 37 MB |
+
+Some model files have more codes than the tables show, which `language` also takes:
+
+- `en-es` also has Italian (`it`) and Portuguese (`pt`), and `hi-ur` has Marathi (`mr`). `"auto"` leaves them out unless you name them: `languages: ['en', 'es', 'it', 'pt']`.
+- Another script or form of a language: `zh-Hant` (Traditional Chinese), `sr_latn` (Serbian in Latin script), `uz-Cyrl` (Uzbek in Cyrillic), `ja-Hira` and `ja-Kana` (Japanese in kana), `no-Nynorsk`.
+- If you pass a code the loaded model doesn't have, the error lists the ones it has.
+
+All of them are [TinyASR's models](https://huggingface.co/TelegramMessenger/TinyASR). Models are downloaded at runtime when you call `downloadModel()` (nothing is downloaded automatically) and kept in app storage, excluded from iCloud backup. `onProgress` gets `{ bytesWritten, totalBytes, progress }` for a progress bar; the example app shows one with a cancel button.
 
 If the connection drops (a timeout, Wi-Fi lost, airplane mode), the download retries and continues from the bytes it already has. After about 30 s without progress it gives up with `E_DOWNLOAD`, but keeps what it downloaded: calling `downloadModel()` again continues from there.
 
-TinyASR publishes models for more languages, which this library hasn't tested. To try one, or to bundle a model with your app, unpack it and pass `init({ modelPath })`.
+To bundle a model with your app instead of downloading it, unpack it and pass `init({ modelPath })`.
 
 ## Background recording
 
@@ -289,6 +337,43 @@ The Spanish difference is too small to call. A figure above 100% means the model
 English is where Whisper is strongest: on clean read sentences Whisper small made fewer mistakes. On harder English (meetings, accented speech and phone calls, 440 recordings), TinyASR and Whisper's English-only base model came out about level, with neither clearly ahead.
 
 Real conversations are harder than read sentences for every recognizer: about a third of the words in English meetings were wrong, and 27% on noisy Hindi phone calls.
+
+**More languages.** The other models, on 50 test sentences per language (FLEURS, read speech), run on a computer. The samples are small, so read these as a guide to which languages work well, not as exact figures:
+
+| Language | Words wrong | Language | Words wrong | Language | Words wrong |
+|---|---|---|---|---|---|
+| Italian | 5.0% | Czech | 9.3% | Hungarian | 13.7% |
+| Indonesian | 5.3% | Finnish | 9.4% | Georgian | 14.0% |
+| Slovak | 5.8% | Azerbaijani | 9.6% | Swedish | 14.5% |
+| Vietnamese | 5.8% | Uzbek | 10.0% | Korean | 15.9% |
+| Macedonian | 5.9% | Icelandic | 10.6% | Punjabi | 16.2% |
+| Latvian | 6.2% | Kazakh | 10.8% | Danish | 16.7% |
+| Portuguese | 6.2% | Lithuanian | 10.8% | Kannada | 17.2% |
+| Bosnian | 6.3% | Romanian | 11.1% | Afrikaans | 17.3% |
+| Armenian | 6.8% | Kyrgyz | 11.3% | Telugu | 18.6% |
+| Ukrainian | 6.8% | Tajik | 11.7% | Malayalam | 18.7% |
+| Serbian | 7.0% | Estonian | 12.0% | Amharic | 18.8% |
+| Russian | 7.6% | Greek | 12.0% | Gujarati | 19.4% |
+| Bulgarian | 7.8% | Slovenian | 12.0% | Marathi | 20.0% |
+| Turkish | 8.1% | Belarusian | 12.2% | Assamese | 20.8% |
+| Croatian | 8.2% | Mongolian | 13.0% | Hebrew | 22.6% |
+| Persian | 8.3% | Dutch | 13.1% | Odia | 24.7% |
+| Malay | 8.4% | Bengali | 13.2% | Tamil | 26.3% |
+| Polish | 8.6% | Norwegian | 13.4% | Sorani Kurdish | 31.4% |
+
+Languages written without spaces between words, counted in characters:
+
+| Language | Characters wrong |
+|---|---|
+| Burmese | 6.5% |
+| Japanese | 7.3% |
+| Khmer | 7.6% |
+| Cantonese | 9.8% |
+| Chinese | 10.2% |
+| Thai | 12.3% |
+| Lao | 12.9% |
+
+Uzbek is written with `ş`, `ç` and `ö` where the standard Latin spelling uses `sh`, `ch` and `oʻ`; its figure is after mapping those letters. Sinhala, Kurmanji Kurdish, Albanian, Turkmen, Tatar and Bashkir aren't in this test set and weren't measured.
 
 **Long sessions.** One hour with the real microphone. The Android screens were off throughout; the iPhone was locked after the first 15 minutes:
 

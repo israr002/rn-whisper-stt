@@ -34,6 +34,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (BOOL)supportsLanguage:(NSString *)code;
 
+/// `code` as the model spells it ("zh-hans": "zh-Hans"), which is what transcripts report. Others unchanged
+- (NSString *)modelCode:(NSString *)code;
+
 /// `path`: absolute path of an unpacked .tzf file. Frees the current model first.
 - (BOOL)loadModelAtPath:(NSString *)path;
 

@@ -29,8 +29,9 @@ inline float Gain(const float *samples, size_t count) {
   return std::max(1.0f, std::min(kMaxPeak / std::max(peak, 1e-5f), kTargetLevel / std::max(level[p95], 1e-5f)));
 }
 
-// Appends the "text" values of a [{"text":"...","start":..,"end":..}, ...] array to `out`,
-// separated by spaces. TinyASR escapes only quotes, backslashes and control characters.
+// Appends the "text" values of a [{"text":"...","start":..,"end":..}, ...] array to `out`, separated
+// by spaces. A word with "join":true follows the one before without a space (Chinese characters,
+// Khmer syllables). TinyASR escapes only quotes, backslashes and control characters.
 inline void AppendTexts(const char *json, std::string *out) {
   static const char kKey[] = "\"text\":\"";
   for (const char *p = json; (p = std::strstr(p, kKey)) != nullptr;) {
@@ -51,7 +52,11 @@ inline void AppendTexts(const char *json, std::string *out) {
       }
     }
     if (text.empty()) continue;
-    if (!out->empty()) *out += ' ';
+    // The rest of the word's object holds only numbers and this flag
+    const char *end = std::strchr(p, '}');
+    const char *flag = std::strstr(p, "\"join\":true");
+    const bool join = flag && end && flag < end;
+    if (!out->empty() && !join) *out += ' ';
     *out += text;
   }
 }

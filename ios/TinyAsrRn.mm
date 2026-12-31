@@ -219,8 +219,13 @@ RCT_EXPORT_MODULE()
     reject(@"E_MODEL", problem, nil);
     return;
   }
-  if (language.length) config.language = language;
-  if (candidates.count) config.languages = candidates;
+  // As the model spells them ("zh-Hans"): transcripts report these
+  if (language.length) config.language = [_engine modelCode:language];
+  if (candidates.count) {
+    NSMutableArray<NSString *> *codes = [NSMutableArray new];
+    for (NSString *code in candidates) [codes addObject:[_engine modelCode:code]];
+    config.languages = codes;
+  }
   if (audioFile.length) config.audioFile = audioFile;
   // foregroundService / notification*: Android only. On iOS, background recording needs the app's
   // UIBackgroundModes to include "audio".

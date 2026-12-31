@@ -263,8 +263,8 @@ class TinyAsrRnModule(reactContext: ReactApplicationContext) :
       livePartials = o.bool("livePartials") ?: d.livePartials,
       partialIntervalMs = o.number("partialIntervalMs")?.toInt() ?: d.partialIntervalMs,
       prompt = o.string("prompt")?.takeIf { it.isNotBlank() },
-      language = languageOption(o),
-      languages = languagesOption(o),
+      language = languageOption(o)?.let { engine.modelCode(it) },
+      languages = languagesOption(o)?.map { engine.modelCode(it) },
       audioFile = o.string("audioFile")?.takeIf { it.isNotBlank() },
     )
   }
