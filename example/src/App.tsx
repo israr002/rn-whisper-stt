@@ -3,7 +3,6 @@ import {
   Image,
   PermissionsAndroid,
   Platform,
-  SafeAreaView,
   ScrollView,
   Settings,
   StatusBar,
@@ -15,12 +14,17 @@ import {
 import {
   addErrorListener,
   addTranscriptListener,
+  cancelDownload,
+  deleteModel,
   downloadModel,
   init,
   requestMicrophonePermission,
   startRecording,
   stopRecording,
 } from 'react-native-whisper-stt';
+// Pads for the status and navigation bars on both platforms: on Android 15+ apps draw edge to
+// edge, and React Native's own SafeAreaView only handles iOS
+import { SafeAreaView } from 'react-native-safe-area-context';
 import Record from './record.png';
 import RecordingWaves from './components/RecordingWaves';
 
@@ -29,7 +33,15 @@ type Segment = {
   session: number;
   text: string;
   isFinal: boolean;
+  // Wall-clock estimates (ms) of when this utterance's speech started and ended
+  startAt: number;
+  endAt: number;
 };
+
+// A pause at least this long between utterances starts a new paragraph
+const PARAGRAPH_PAUSE_MS = 2000;
+// A paragraph this long also breaks at the next sentence end, so a monologue isn't one block
+const PARAGRAPH_MAX_WORDS = 80;
 
 // English uses the English-only model (faster, more accurate for English); other languages need
 // a multilingual one. Each model (~82 MB) downloads the first time its mode is picked.
@@ -52,15 +64,31 @@ async function requestPermissions(): Promise<boolean> {
   return mic;
 }
 
-function App(): React.JSX.Element {
+/** Test hooks, from the iOS launch arguments or the Android deep link whispersttbench://app?… */
+type AppProps = {
+  freshDownload?: boolean;
+  modeIndex?: number;
+  prompt?: string;
+};
+
+function App({
+  prompt = Platform.OS === 'ios'
+    ? Settings.get('prompt') || undefined
+    : undefined,
+  freshDownload = Platform.OS === 'ios' && !!Settings.get('freshDownload'),
+  modeIndex: initialMode = Platform.OS === 'ios'
+    ? Number(Settings.get('modeIndex')) || 0
+    : 0,
+}: AppProps): React.JSX.Element {
   const [status, setStatus] = useState('Preparing model…');
   const [ready, setReady] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [recording, setRecording] = useState(false);
   const [segments, setSegments] = useState<Segment[]>([]);
-  // Test hook: iOS launch argument `-modeIndex 4` starts in that mode
-  const [modeIndex, setModeIndex] = useState(() =>
-    Platform.OS === 'ios' ? Number(Settings.get('modeIndex')) || 0 : 0
-  );
+  // Test hook: `-modeIndex 4` (iOS) or modeIndex=4 (Android) starts in that mode
+  const [modeIndex, setModeIndex] = useState(initialMode);
   const mode = MODES[modeIndex]!;
   const session = useRef(0);
   const scroll = useRef<ScrollView>(null);
@@ -68,17 +96,26 @@ function App(): React.JSX.Element {
   useEffect(() => {
     let cancelled = false;
     setReady(false);
+    setFailed(false);
     setStatus('Preparing model…');
     (async () => {
       try {
-        // Downloads once, then loads from app storage
-        await downloadModel(mode.model, (e) =>
+        // Test hook: `-freshDownload 1` (iOS) or freshDownload=1 (Android) deletes the model
+        // first, to test downloads
+        if (attempt === 0 && freshDownload) {
+          await deleteModel(mode.model);
+        }
+        // Downloads once, then loads from app storage. A dropped connection is retried and
+        // continues where it stopped.
+        await downloadModel(mode.model, (e) => {
+          setDownloading(true);
           setStatus(
             e.progress >= 0
-              ? `Downloading model… ${Math.round(e.progress * 100)}%`
+              ? `Downloading model… ${Math.round(e.progress * 100)}% (${Math.round(e.bytesWritten / 1e6)} of ${Math.round(e.totalBytes / 1e6)} MB)`
               : 'Downloading model…'
-          )
-        );
+          );
+        });
+        setDownloading(false);
         if (cancelled) {
           return;
         }
@@ -89,13 +126,20 @@ function App(): React.JSX.Element {
           setReady(true);
         }
       } catch (e: any) {
-        setStatus(`Failed: ${e.message}`);
+        setDownloading(false);
+        setFailed(true);
+        setStatus(
+          e.code === 'E_CANCELLED'
+            ? 'Download cancelled'
+            : `Failed: ${e.message}`
+        );
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [mode.model]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode.model, attempt]);
 
   useEffect(() => {
     const sub = addTranscriptListener((e) => {
@@ -107,11 +151,18 @@ function App(): React.JSX.Element {
           return rest;
         }
         const index = prev.findIndex((s) => s.key === key);
+        // latencyMs is measured from the end of the audio, which is audioMs long
+        const endAt = Date.now() - e.latencyMs;
         const next = {
           key,
           session: session.current,
           text: e.text,
           isFinal: e.isFinal,
+          startAt: Math.min(
+            endAt - e.audioMs,
+            prev[index]?.startAt ?? Infinity
+          ),
+          endAt,
         };
         if (index === -1) {
           return [...prev, next];
@@ -174,8 +225,8 @@ function App(): React.JSX.Element {
     session.current += 1;
     setRecording(true);
     try {
-      // Optional: startRecording({ prompt: 'Israr Khan, Zerodha' }) nudges Whisper towards names it may misspell
-      await startRecording({ language: mode.language });
+      // prompt (optional), e.g. 'Israr Khan, Zerodha', nudges Whisper towards names it may misspell
+      await startRecording({ language: mode.language, prompt });
     } catch (e: any) {
       setRecording(false);
       setStatus(`Failed: ${e.message}`);
@@ -200,6 +251,15 @@ function App(): React.JSX.Element {
             )}
           </TouchableOpacity>
           {status ? <Text style={styles.status}>{status}</Text> : null}
+          {downloading ? (
+            <TouchableOpacity onPress={() => cancelDownload(mode.model)}>
+              <Text style={styles.mode}>Cancel download</Text>
+            </TouchableOpacity>
+          ) : failed ? (
+            <TouchableOpacity onPress={() => setAttempt((n) => n + 1)}>
+              <Text style={styles.mode}>Retry</Text>
+            </TouchableOpacity>
+          ) : null}
           <TouchableOpacity
             disabled={recording}
             onPress={() => setModeIndex((i) => (i + 1) % MODES.length)}
@@ -209,7 +269,7 @@ function App(): React.JSX.Element {
             </Text>
           </TouchableOpacity>
         </View>
-        {/* One running transcript: utterances flow on as sentences, each recording is a paragraph */}
+        {/* One running transcript: a new paragraph after a pause or a long stretch of speech */}
         <ScrollView
           ref={scroll}
           contentContainerStyle={styles.transcriptContainer}
@@ -218,13 +278,9 @@ function App(): React.JSX.Element {
           }
         >
           <Text style={styles.transcript}>
-            {segments.map((item, i) => {
-              const prev = segments[i - 1];
-              const separator = !prev
-                ? ''
-                : prev.session !== item.session
-                  ? '\n\n'
-                  : ' ';
+            {paragraphBreaks(segments).map((newParagraph, i) => {
+              const item = segments[i]!;
+              const separator = i === 0 ? '' : newParagraph ? '\n\n' : ' ';
               return (
                 <Text
                   key={item.key}
@@ -241,6 +297,21 @@ function App(): React.JSX.Element {
   );
 }
 
+/** For each segment, whether it starts a new paragraph */
+function paragraphBreaks(segments: Segment[]): boolean[] {
+  let words = 0;
+  return segments.map((item, i) => {
+    const prev = segments[i - 1];
+    const newParagraph =
+      !prev ||
+      prev.session !== item.session ||
+      item.startAt - prev.endAt >= PARAGRAPH_PAUSE_MS ||
+      (words >= PARAGRAPH_MAX_WORDS && /[.?!]$/.test(prev.text.trim()));
+    words = (newParagraph ? 0 : words) + item.text.split(/\s+/).length;
+    return newParagraph;
+  });
+}
+
 const styles = StyleSheet.create({
   mainContainer: {
     flex: 1,
@@ -249,7 +320,6 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: 'white',
-    marginTop: StatusBar.currentHeight,
   },
   recorderContainer: {
     alignItems: 'center',

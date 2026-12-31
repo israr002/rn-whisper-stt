@@ -1,10 +1,10 @@
 # react-native-whisper-stt
 
-Real-time, on-device speech-to-text for React Native, powered by [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
+Continuous, offline speech-to-text for React Native that doesn't stop after a pause or a minute, even with the screen locked. Powered by [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
 
 - **Live transcription**: text appears while people speak and is finalized at each pause
 - **On-device and offline**: audio never leaves the phone
-- **Built for long sessions**: keeps transcribing with the app in the background or the screen locked, on Android and iOS
+- **Built for long sessions**: keeps transcribing with the app in the background or the screen locked, on Android and iOS, and resumes by itself after a phone call ([tested for up to an hour](#long-sessions-tested))
 - **Fast**: ~90–190 ms per utterance on an iPhone 13 Pro (Metal GPU), ~100–400 ms on a mid-range Android phone
 - **iOS and Android**, React Native New Architecture (TurboModule)
 
@@ -22,6 +22,31 @@ mic (16 kHz) → Silero VAD → utterances cut at pauses → whisper.cpp → par
 - **whisper.cpp with `audio_ctx`** runs the encoder only on the audio that exists instead of a padded 30 s window. That is the main source of the speed.
 - **Partials** re-transcribe the in-progress utterance whenever the worker is idle. When the speaker pauses, the latest partial usually already covers everything, so the final arrives almost immediately.
 
+## Coming from expo-speech-recognition?
+
+[expo-speech-recognition](https://github.com/jamsch/expo-speech-recognition) uses the phone's built-in recognizer. It adds no model to download and is a good fit for short commands and dictation. This library runs its own model, which suits long or private recordings better:
+
+| | expo-speech-recognition | react-native-whisper-stt |
+|---|---|---|
+| Recognizer | The system's (Apple, Google), so results vary by device | The same Whisper model on every phone |
+| Continuous recognition | `continuous: true`; not on Android 12 and below | Always, on every supported Android version |
+| Offline | Optional; depends on the device and language | Always, after one model download |
+| Added download | None | 44 MB or more, see [Models](#models) |
+| Expo | Config plugin, development build | Config plugin, development build |
+
+The calls map closely:
+
+| expo-speech-recognition | react-native-whisper-stt |
+|---|---|
+| `requestPermissionsAsync()` | `requestMicrophonePermission()` (no separate speech-recognition permission) |
+| `start({ lang: 'en-US', interimResults: true, continuous: true })` | `downloadModel()` and `init()` once, then `startRecording({ language: 'en' })` |
+| `result` event, `isFinal` | `addTranscriptListener(({ id, text, isFinal }) => ...)` |
+| `error` event | `addErrorListener(...)` |
+| `contextualStrings: ['Kubernetes']` | `prompt: 'Kubernetes'` |
+| `stop()` | `stopRecording()`, which also returns the full transcript |
+
+Languages are Whisper codes (`"en"`), not locales (`"en-US"`).
+
 ## Installation
 
 ```sh
@@ -31,6 +56,29 @@ yarn add react-native-whisper-stt
 ```
 
 It requires the React Native New Architecture (the default since 0.76) and does not work in Expo Go.
+
+### Expo
+
+It works in an Expo [development build](https://docs.expo.dev/develop/development-builds/introduction/), not in Expo Go. Add the config plugin to `app.json`:
+
+```json
+{
+  "expo": {
+    "plugins": ["react-native-whisper-stt"]
+  }
+}
+```
+
+Then rebuild the native app (`npx expo prebuild` and `npx expo run:ios` / `run:android`, or an EAS build). On iOS the plugin sets the microphone permission text and the `audio` background mode. Android needs no configuration. To change the defaults:
+
+```json
+["react-native-whisper-stt", {
+  "microphonePermission": "Used to transcribe your notes.",
+  "backgroundAudio": false
+}]
+```
+
+`backgroundAudio: false` leaves out the iOS background mode, so iOS stops the microphone when the app leaves the foreground.
 
 ### iOS
 
@@ -94,9 +142,10 @@ See [`example/src/App.tsx`](example/src/App.tsx) for a complete app.
 
 | Function | Description |
 |---|---|
-| `downloadModel(model?, onProgress?)` | Downloads a model once and resolves with its path. Does nothing if it's already downloaded. |
+| `downloadModel(model?, onProgress?)` | Downloads a model once and resolves with its path. Does nothing if it's already downloaded. If the connection drops it retries and continues where it stopped; see [Models](#models). |
+| `cancelDownload(model)` | Cancels a running download: `downloadModel()` rejects with `E_CANCELLED`, and the partial file is deleted. |
 | `getModelPath(model?)` | Path of a downloaded model, or `null`. |
-| `deleteModel(model)` | Deletes a downloaded model. |
+| `deleteModel(model)` | Deletes a downloaded model (and cancels a download of it in progress). |
 | `init({ model?, modelPath? })` | Loads a registry model (default `tiny.en`) or your own ggml file. |
 | `isInitialized()` | Whether a model is loaded. |
 | `release()` | Frees the model. |
@@ -106,6 +155,7 @@ See [`example/src/App.tsx`](example/src/App.tsx) for a complete app.
 | `isRecording()` | Whether a recording session is active. |
 | `addTranscriptListener(cb)` | `{ id, text, isFinal, audioMs, latencyMs, language }` per partial/final. |
 | `addErrorListener(cb)` | `{ code, message }` for errors during recording. |
+| `addRecordingStateListener(cb)` | `{ state: 'interrupted' \| 'resumed' }`: the system took the microphone (a phone call, Siri, an alarm, another app) and later gave it back. Recording pauses and then resumes by itself, so no restart is needed. Android 10+ and iOS. |
 
 ### Recording options
 
@@ -165,7 +215,7 @@ Three sentences per language, so these are rough figures. Android phones get the
 
 ### Error codes
 
-`E_UNSUPPORTED`, `E_NOT_INITIALIZED`, `E_MODEL`, `E_DOWNLOAD`, `E_PERMISSION`, `E_ALREADY_RECORDING`, `E_RECORDING`. Promises reject with these as `error.code`.
+`E_UNSUPPORTED`, `E_NOT_INITIALIZED`, `E_MODEL`, `E_DOWNLOAD`, `E_CANCELLED`, `E_PERMISSION`, `E_ALREADY_RECORDING`, `E_RECORDING`. Promises reject with these as `error.code`.
 
 ## Models
 
@@ -175,7 +225,11 @@ Three sentences per language, so these are rough figures. Android phones get the
 | `base.en` | 82 MB | Noticeably better with names and accents, and fewer repetition glitches. On iPhones (Metal) it runs about as fast as `tiny.en`; on Android CPUs ~1.5–2× slower. |
 | `tiny` / `base` / `small` | 44 / 82 / 264 MB | Multilingual (99 languages), see [Languages](#languages). Slightly worse at English than the `.en` model of the same size. |
 
-All are 8-bit (q8_0) ggml models from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp). Models are downloaded at runtime when you call `downloadModel()` (nothing is downloaded automatically) and kept in app storage, excluded from iCloud backup. To use your own ggml file (another size, or one bundled with your app), pass `init({ modelPath })`.
+All are 8-bit (q8_0) ggml models from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp). Models are downloaded at runtime when you call `downloadModel()` (nothing is downloaded automatically) and kept in app storage, excluded from iCloud backup. `onProgress` gets `{ bytesWritten, totalBytes, progress }` for a progress bar; the example app shows one with a cancel button.
+
+If the connection drops (a timeout, Wi-Fi lost, airplane mode), the download retries and continues from the bytes it already has. After about 30 s without progress it gives up with `E_DOWNLOAD`, but keeps what it downloaded: calling `downloadModel()` again continues from there.
+
+To use your own ggml file (another size, or one bundled with your app), pass `init({ modelPath })`.
 
 ## Background recording
 
@@ -191,9 +245,23 @@ With `foregroundService: true`, a microphone foreground service shows a "Transcr
 
 Some manufacturers (for example vivo) confine background apps to the slow CPU cores even with a foreground service. The library checks which cores it may use before each run and adapts its thread count, so background latency stays close to foreground.
 
+### Long sessions, tested
+
+With the real microphone and the screen off or locked the whole time:
+
+| | iPhone 13 Pro | vivo V2231 (Android) |
+|---|---|---|
+| Length | 60 min | 50 min |
+| Audio lost while recording | None beyond the interruptions below | 0.1 s, at the start |
+| App suspended or killed by the system | Never | Never |
+
+The iPhone session was interrupted 9 times by phone calls and a timer. Each time recording resumed by itself about 0.9 s after the interruption ended. Audio during an interruption is not recorded, because the system has the microphone. `addRecordingStateListener` reports both moments, on Android too, so you can show a "paused" state.
+
+These two phones are the only ones tested this long so far. Other manufacturers may restrict background apps differently.
+
 ## Performance
 
-Final text after the speaker stops, measured on three phones with the same recordings. The English test is 18 sentences from LibriSpeech (3 minutes); the 7-language test is 21 sentences (5 minutes) switching language every sentence, spoken back to back with no breaks, which is harder than a real conversation.
+Final text after the speaker stops, measured on three phones with the same recordings. The English test is 16 utterances from LibriSpeech (3 minutes); the 7-language test is 21 sentences (5 minutes) switching language every sentence, spoken back to back with no breaks, which is harder than a real conversation.
 
 | | iPhone 13 Pro | vivo V2231 (Dimensity 7200, 2023) | Redmi Note 5 Pro (Snapdragon 636, 2018) |
 |---|---|---|---|
@@ -205,7 +273,19 @@ Final text after the speaker stops, measured on three phones with the same recor
 
 Medians unless marked. English accuracy was the same on every phone (10.5% of words wrong with `base.en`, and with `tiny.en` on the same set); only the speed differs. On the multilingual test, `small` got 10% of characters wrong on both the iPhone and the vivo.
 
-**Choosing a model:**
+### Compared with whisper.rn
+
+[whisper.rn](https://github.com/mybigday/whisper.rn) also runs whisper.cpp in React Native. Both libraries transcribed the English recording above live on the vivo V2231, with the same `base.en` q8_0 model:
+
+| | Words wrong | Final text after speech ends (median) | Slowest |
+|---|---|---|---|
+| react-native-whisper-stt, default settings | **10.5%** | **1.0 s** | **2.5 s** |
+| whisper.rn 0.8.0-rc.4, tuned (`audioCtx: 'auto'` for finals) | 16.3% | 3.7 s | 8.7 s |
+| whisper.rn 0.8.0-rc.4, settings of its example app | 11.1% | 19.5 s | 33.4 s |
+
+One run each in December 2026, on one phone and one 3-minute recording. The phone was slightly warmer for the tuned whisper.rn run (31 °C against 27 °C) but never throttled. On an iPhone 13 Pro the two were level in an earlier comparison with whisper.rn 0.8.0-rc.3 (10.7% against 11.0% of words wrong, both about 0.4 s), so the difference is on Android CPUs. The benchmark screen is [`example/src/Bench.tsx`](example/src/Bench.tsx).
+
+### Choosing a model
 
 - **iPhones** (Metal GPU): `base.en` costs about the same as `tiny.en`; for other languages, `small` is fast enough for live use.
 - **Mid-range Android** (like the vivo above): `tiny.en` or `base.en` for English. `small` works for other languages but the final text lags 3–4 s.
@@ -234,7 +314,7 @@ end
 
 **Transcripts show as `<N chars>` in the logs.** The library keeps users' speech out of the system log. To see the text while debugging: on Android run `adb shell setprop log.tag.WhisperStt DEBUG` (and `INFO` to turn it off again); on iOS it is shown in Debug builds.
 
-**Final text arrives late on an older Android phone.** Use `tiny.en` for English; see [Choosing a model](#performance). With the screen off, some manufacturers (for example Xiaomi's MIUI) limit background apps to two slow cores, so keep the screen on for the fastest results.
+**Final text arrives late on an older Android phone.** Use `tiny.en` for English; see [Choosing a model](#choosing-a-model). With the screen off, some manufacturers (for example Xiaomi's MIUI) limit background apps to two slow cores, so keep the screen on for the fastest results.
 
 ## Contributing
 

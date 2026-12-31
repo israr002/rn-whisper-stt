@@ -47,6 +47,7 @@
     "!cpp/whisper.cpp/ggml/src/ggml-et",
     "*.podspec",
     "react-native.config.js",
+    "app.plugin.js",
     "!ios/build",
     "!android/build",
     "!android/gradle",
@@ -77,7 +78,9 @@
     "on-device",
     "offline",
     "real-time",
-    "android"
+    "ios",
+    "android",
+    "expo"
   ],
   "repository": {
     "type": "git",

@@ -29,6 +29,9 @@ NS_ASSUME_NONNULL_BEGIN
 typedef void (^WSTTranscriptHandler)(int segmentId, NSString *text, BOOL isFinal, int audioMs, double latencyMs,
                                      NSString *language);
 typedef void (^WSTErrorHandler)(NSString *message);
+/// "interrupted": the system took the microphone (a call, Siri, another app's audio); no audio
+/// arrives until "resumed".
+typedef void (^WSTStateHandler)(NSString *state);
 
 /// Continuous transcription: mic -> Silero VAD -> utterance segments -> whisper.cpp.
 /// Whisper runs on whole utterances cut at pauses; partials re-transcribe the utterance in progress
@@ -41,7 +44,8 @@ typedef void (^WSTErrorHandler)(NSString *message);
                   vadModelPath:(NSString *)vadModelPath
                         config:(WSTStreamingConfig *)config
                   onTranscript:(WSTTranscriptHandler)onTranscript
-                       onError:(WSTErrorHandler)onError;
+                       onError:(WSTErrorHandler)onError
+                       onState:(WSTStateHandler)onState;
 
 /// Configures the audio session and starts capture. Returns NO with an error message on failure.
 - (BOOL)start:(NSString *_Nullable *_Nullable)errorMessage;
