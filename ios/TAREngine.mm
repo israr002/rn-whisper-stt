@@ -93,6 +93,13 @@ static uint32_t ThreadCount(void) {
   return NO;
 }
 
+- (NSString *)modelCode:(NSString *)code {
+  for (NSString *language in _languages) {
+    if ([language caseInsensitiveCompare:code] == NSOrderedSame) return language;
+  }
+  return code;
+}
+
 - (BOOL)loadModelAtPath:(NSString *)path {
   [self unload];
   _loadError = nil;

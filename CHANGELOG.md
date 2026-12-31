@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- 34 more TinyASR models can be downloaded by name, such as `en-ru-uk`, `zh`, `ja`, `ko`, `tr-az` and `pl-cs-sk`: over 60 more languages. The README lists them with their results on test sentences.
+- Transcript events report a language code as the model spells it (`zh-Hans`, not `zh-hans`).
+- `startRecording()` without a language uses the first language `MODELS` lists for the model. Nothing changes for the four models of 0.1.0.
+
 ## 0.1.1
 
 - README: a short clip of the example app transcribing live speech, and a note on error rates above 100%. No code changes.

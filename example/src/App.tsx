@@ -43,13 +43,18 @@ const PARAGRAPH_PAUSE_MS = 2000;
 // A paragraph this long also breaks at the next sentence end, so a monologue isn't one block
 const PARAGRAPH_MAX_WORDS = 80;
 
-// Each model downloads the first time one of its modes is picked (about 32 MB)
+// Each model downloads the first time one of its modes is picked (30 to 40 MB). Test hooks pick a
+// mode by its index, so add new ones at the end
 const MODES = [
   { label: 'English', model: 'en-es', language: 'en' },
   { label: 'Hindi', model: 'hi-ur', language: 'hi' },
   { label: 'Spanish', model: 'en-es', language: 'es' },
   { label: 'English or Spanish', model: 'en-es', language: 'auto' },
   { label: 'French or German', model: 'fr-de', language: 'auto' },
+  { label: 'Russian', model: 'en-ru-uk', language: 'ru' },
+  { label: 'Chinese', model: 'zh', language: 'zh-Hans' },
+  { label: 'Japanese', model: 'ja', language: 'ja' },
+  { label: 'Norwegian', model: 'nl-sv-no-da-is-af', language: 'no-Bokmål' },
 ] as const;
 
 async function requestPermissions(): Promise<boolean> {
