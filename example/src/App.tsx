@@ -21,7 +21,7 @@ import {
   requestMicrophonePermission,
   startRecording,
   stopRecording,
-} from 'react-native-whisper-stt';
+} from 'tinyasr.rn';
 // Pads for the status and navigation bars on both platforms: on Android 15+ apps draw edge to
 // edge, and React Native's own SafeAreaView only handles iOS
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -43,14 +43,13 @@ const PARAGRAPH_PAUSE_MS = 2000;
 // A paragraph this long also breaks at the next sentence end, so a monologue isn't one block
 const PARAGRAPH_MAX_WORDS = 80;
 
-// English uses the English-only model (faster, more accurate for English); other languages need
-// a multilingual one. Each model (~82 MB) downloads the first time its mode is picked.
+// Each model downloads the first time one of its modes is picked (about 32 MB)
 const MODES = [
-  { label: 'English', model: 'base.en', language: 'en' },
-  { label: 'Spanish', model: 'base', language: 'es' },
-  { label: 'Hindi', model: 'base', language: 'hi' },
-  { label: 'Hindi (small, 264 MB)', model: 'small', language: 'hi' },
-  { label: 'Auto-detect', model: 'base', language: 'auto' },
+  { label: 'English', model: 'en-es', language: 'en' },
+  { label: 'Hindi', model: 'hi-ur', language: 'hi' },
+  { label: 'Spanish', model: 'en-es', language: 'es' },
+  { label: 'English or Spanish', model: 'en-es', language: 'auto' },
+  { label: 'French or German', model: 'fr-de', language: 'auto' },
 ] as const;
 
 async function requestPermissions(): Promise<boolean> {
@@ -64,7 +63,7 @@ async function requestPermissions(): Promise<boolean> {
   return mic;
 }
 
-/** Test hooks, from the iOS launch arguments or the Android deep link whispersttbench://app?… */
+/** Test hooks, from the iOS launch arguments or the Android deep link tinyasrbench://app?… */
 type AppProps = {
   freshDownload?: boolean;
   modeIndex?: number;
@@ -172,7 +171,7 @@ function App({
       });
     });
     const errSub = addErrorListener((e) =>
-      console.warn('Whisper error', e.code, e.message)
+      console.warn('Transcription error', e.code, e.message)
     );
     return () => {
       sub.remove();
@@ -197,7 +196,6 @@ function App({
           new Promise<void>((resolve) => setTimeout(resolve, seconds * 1000))
       )
       .then(() => stopRecording())
-      .then((text) => console.log('transcribedText', text))
       .catch((e) => {
         console.error('autoRecord failed', e?.message, e?.stack);
         setStatus(`Failed: ${e.message}`);
@@ -214,8 +212,7 @@ function App({
     if (recording) {
       setRecording(false);
       // Resolves after the last utterance is transcribed; segments already arrived as events
-      const transcribedText = await stopRecording();
-      console.log('transcribedText', transcribedText);
+      await stopRecording();
       return;
     }
     if (!(await requestPermissions())) {
@@ -225,7 +222,7 @@ function App({
     session.current += 1;
     setRecording(true);
     try {
-      // prompt (optional), e.g. 'Israr Khan, Zerodha', nudges Whisper towards names it may misspell
+      // prompt (optional), e.g. 'Israr Khan, Zerodha', helps with names it may misspell
       await startRecording({ language: mode.language, prompt });
     } catch (e: any) {
       setRecording(false);

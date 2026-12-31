@@ -15,14 +15,20 @@ import {
   requestMicrophonePermission,
   startRecording,
   stopRecording,
-} from 'react-native-whisper-stt';
+  type ModelName,
+} from 'tinyasr.rn';
 
 export type BenchParams = {
   file?: string;
   seconds?: number;
+  /** A registry name, or the absolute path of a model file */
   model?: string;
-  /** Comma-separated candidate languages, e.g. "de,hi,es"; omit for English only */
+  /** Comma-separated candidate languages, e.g. "en,es": detects which is spoken */
   languages?: string;
+  /** One fixed language, e.g. "hi"; default: the model's first */
+  language?: string;
+  /** Names and terms to prefer */
+  prompt?: string;
   /** "1": run with the microphone foreground service, as a real background session does */
   fgs?: string;
 };
@@ -47,8 +53,8 @@ function report(result: object) {
  * Benchmark: streams a 16 kHz mono WAV through the live pipeline in real time and records when
  * each result arrives. The file is relative to Documents (iOS) or the app's external files dir
  * (Android). Started from index.js: iOS launch arguments
- * `-bench 1 -benchFile session.wav -benchSeconds 192 [-benchModel base.en] [-benchLanguages de,hi]`,
- * or on Android the deep link whispersttbench://run?file=session.wav&seconds=192[&model=base&languages=de,hi]
+ * `-bench 1 -benchFile session.wav -benchSeconds 192 [-benchModel fr-de] [-benchLanguages fr,de]`,
+ * or on Android the deep link tinyasrbench://run?file=session.wav&seconds=192[&model=fr-de&languages=fr,de]
  */
 export default function Bench(params: BenchParams) {
   const [status, setStatus] = useState('Starting benchmark…');
@@ -57,15 +63,18 @@ export default function Bench(params: BenchParams) {
     (async () => {
       const file = params.file || 'session.wav';
       const seconds = params.seconds || 60;
-      const model = (params.model || 'base.en') as 'base.en';
+      const model = (params.model || 'en-es') as ModelName;
       const languages = params.languages
         ? params.languages.split(',').filter(Boolean)
         : undefined;
       try {
-        setStatus(`Downloading ${model}…`);
-        await downloadModel(model);
+        const isPath = model.startsWith('/');
+        if (!isPath) {
+          setStatus(`Downloading ${model}…`);
+          await downloadModel(model);
+        }
         const loadStart = Date.now();
-        await init({ model });
+        await init(isPath ? { modelPath: model } : { model });
         const loadMs = Date.now() - loadStart;
 
         const finals: object[] = [];
@@ -105,6 +114,8 @@ export default function Bench(params: BenchParams) {
           ...(file === 'mic' ? {} : { audioFile: file }),
           foregroundService: params.fgs === '1',
           ...(languages ? { language: 'auto', languages } : {}),
+          ...(params.language ? { language: params.language } : {}),
+          prompt: params.prompt,
         });
         await new Promise<void>((r) => setTimeout(r, seconds * 1000));
         const stopStart = Date.now();
@@ -115,7 +126,7 @@ export default function Bench(params: BenchParams) {
         errorSub.remove();
 
         const result = {
-          lib: 'react-native-whisper-stt',
+          lib: 'tinyasr.rn',
           model,
           languages,
           loadMs,

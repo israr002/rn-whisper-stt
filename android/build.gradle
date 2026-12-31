@@ -1,4 +1,4 @@
-ext.WhisperStt = [
+ext.TinyAsrRn = [
   minSdkVersion: 24,
   compileSdkVersion: 36
 ]
@@ -8,7 +8,7 @@ ext.getExtOrDefault = { prop ->
     return rootProject.ext.get(prop)
   }
 
-  return WhisperStt[prop]
+  return TinyAsrRn[prop]
 }
 
 
@@ -22,7 +22,7 @@ if (project.extensions.findByName("kotlin") == null) {
 apply plugin: "com.facebook.react"
 
 android {
-  namespace "com.whisperstt"
+  namespace "com.tinyasrrn"
 
   compileSdkVersion getExtOrDefault("compileSdkVersion")
   if (rootProject.ext.has("ndkVersion")) {
@@ -45,11 +45,12 @@ android {
       path "CMakeLists.txt"
     }
   }
+
+  // Silero VAD and tinylid, shared with iOS
+  sourceSets.main.assets.srcDirs += "../assets"
 }
 
 dependencies {
   implementation "com.facebook.react:react-android"
   implementation "androidx.core:core:1.13.1"
-  // Silero VAD
-  implementation "com.microsoft.onnxruntime:onnxruntime-android:1.20.0"
 }

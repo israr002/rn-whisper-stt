@@ -1,42 +1,42 @@
-# react-native-whisper-stt
+# tinyasr.rn
 
-Continuous, offline speech-to-text for React Native that doesn't stop after a pause or a minute, even with the screen locked. Powered by [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
+**TinyASR for React Native.** Continuous, offline speech-to-text that doesn't stop after a pause or a minute, even with the screen locked. Powered by [TinyASR](https://github.com/dkaraush/tinyasr), an open-source recognizer whose models Telegram publishes.
 
 - **Live transcription**: text appears while people speak and is finalized at each pause
 - **On-device and offline**: audio never leaves the phone
-- **Built for long sessions**: keeps transcribing with the app in the background or the screen locked, on Android and iOS, and resumes by itself after a phone call ([tested for up to an hour](#long-sessions-tested))
-- **Fast**: ~90–190 ms per utterance on an iPhone 13 Pro (Metal GPU), ~100–400 ms on a mid-range Android phone
+- **Small**: a 32 MB model download, and about 1 MB of native code per processor type plus 7 MB of bundled models
+- **Built for long sessions**: keeps transcribing with the app in the background or the screen locked, on Android and iOS, and resumes by itself after a phone call
+- **English, Spanish, French, German, Arabic, Hindi and Urdu**, with optional language detection for each sentence
 - **iOS and Android**, React Native New Architecture (TurboModule)
 
-## Demo
-
-https://github.com/user-attachments/assets/134a7868-885d-4644-bd26-a916ac317769
+This is an independent project. It is not made by, or affiliated with, Telegram or the authors of TinyASR. It is also not related to whisper.rn or llama.rn.
 
 ## How it works
 
 ```
-mic (16 kHz) → Silero VAD → utterances cut at pauses → whisper.cpp → partial / final text events
+mic (16 kHz) → Silero VAD → utterances cut at pauses → TinyASR → partial / final text events
 ```
 
-- **Voice activity detection** ([Silero VAD](https://github.com/snakers4/silero-vad)) splits speech at natural pauses, so Whisper always sees whole phrases. Accuracy is much better than with fixed 1-second chunks.
-- **whisper.cpp with `audio_ctx`** runs the encoder only on the audio that exists instead of a padded 30 s window. That is the main source of the speed.
+- **Voice activity detection** ([Silero VAD](https://github.com/snakers4/silero-vad)) splits speech at natural pauses, so TinyASR always sees whole phrases.
 - **Partials** re-transcribe the in-progress utterance whenever the worker is idle. When the speaker pauses, the latest partial usually already covers everything, so the final arrives almost immediately.
+- Everything runs on the CPU, so it works the same way in the background, where iOS doesn't allow GPU work.
 
 ## Coming from expo-speech-recognition?
 
 [expo-speech-recognition](https://github.com/jamsch/expo-speech-recognition) uses the phone's built-in recognizer. It adds no model to download and is a good fit for short commands and dictation. This library runs its own model, which suits long or private recordings better:
 
-| | expo-speech-recognition | react-native-whisper-stt |
+| | expo-speech-recognition | tinyasr.rn |
 |---|---|---|
-| Recognizer | The system's (Apple, Google), so results vary by device | The same Whisper model on every phone |
+| Recognizer | The system's (Apple, Google), so results vary by device | The same model on every phone |
 | Continuous recognition | `continuous: true`; not on Android 12 and below | Always, on every supported Android version |
 | Offline | Optional; depends on the device and language | Always, after one model download |
-| Added download | None | 44 MB or more, see [Models](#models) |
+| Languages | Many | Seven, see [Models](#models) |
+| Added download | None | 32 MB per model |
 | Expo | Config plugin, development build | Config plugin, development build |
 
 The calls map closely:
 
-| expo-speech-recognition | react-native-whisper-stt |
+| expo-speech-recognition | tinyasr.rn |
 |---|---|
 | `requestPermissionsAsync()` | `requestMicrophonePermission()` (no separate speech-recognition permission) |
 | `start({ lang: 'en-US', interimResults: true, continuous: true })` | `downloadModel()` and `init()` once, then `startRecording({ language: 'en' })` |
@@ -45,14 +45,14 @@ The calls map closely:
 | `contextualStrings: ['Kubernetes']` | `prompt: 'Kubernetes'` |
 | `stop()` | `stopRecording()`, which also returns the full transcript |
 
-Languages are Whisper codes (`"en"`), not locales (`"en-US"`).
+Languages are codes like `"en"`, not locales (`"en-US"`).
 
 ## Installation
 
 ```sh
-npm install react-native-whisper-stt
+npm install tinyasr.rn
 # or
-yarn add react-native-whisper-stt
+yarn add tinyasr.rn
 ```
 
 It requires the React Native New Architecture (the default since 0.76) and does not work in Expo Go.
@@ -64,21 +64,21 @@ It works in an Expo [development build](https://docs.expo.dev/develop/developmen
 ```json
 {
   "expo": {
-    "plugins": ["react-native-whisper-stt"]
+    "plugins": ["tinyasr.rn"]
   }
 }
 ```
 
-Then rebuild the native app (`npx expo prebuild` and `npx expo run:ios` / `run:android`, or an EAS build). On iOS the plugin sets the microphone permission text and the `audio` background mode. Android needs no configuration. To change the defaults:
+Then rebuild the native app (`npx expo prebuild` and `npx expo run:ios` / `run:android`, or an EAS build). On iOS the plugin sets the microphone permission text and the `audio` background mode. Android needs no configuration for background recording. To change the defaults:
 
 ```json
-["react-native-whisper-stt", {
+["tinyasr.rn", {
   "microphonePermission": "Used to transcribe your notes.",
   "backgroundAudio": false
 }]
 ```
 
-`backgroundAudio: false` leaves out the iOS background mode, so iOS stops the microphone when the app leaves the foreground.
+`backgroundAudio: false` is for apps that only record while they are on screen. It leaves out the iOS background mode, and on Android the recording service and its `FOREGROUND_SERVICE_MICROPHONE` permission. Run `npx expo prebuild --clean` after changing it. See [Recording only in the foreground](#recording-only-in-the-foreground).
 
 ### iOS
 
@@ -99,11 +99,11 @@ Add to your app's `Info.plist`:
 </array>
 ```
 
-whisper.cpp ships prebuilt (with Metal) inside the package, so no extra build tools are needed. Minimum iOS 15.1.
+TinyASR ships prebuilt inside the package, so no extra build tools are needed. Minimum iOS 15.1.
 
 ### Android
 
-Rebuild your app (`npx react-native run-android`). The library's manifest adds `RECORD_AUDIO`, `INTERNET` (model download), the microphone foreground-service permissions, `WAKE_LOCK` and `POST_NOTIFICATIONS`. On Android 13+, also request `POST_NOTIFICATIONS` so the "Transcribing" notification shows (recording works without it).
+Rebuild your app (`npx react-native run-android`). Minimum Android 7.0 (API 24). The library's manifest adds `RECORD_AUDIO`, `INTERNET` (model download), the microphone foreground-service permissions, `WAKE_LOCK` and `POST_NOTIFICATIONS`. On Android 13+, also request `POST_NOTIFICATIONS` so the "Transcribing" notification shows (recording works without it).
 
 ## Usage
 
@@ -115,11 +115,11 @@ import {
   requestMicrophonePermission,
   startRecording,
   stopRecording,
-} from 'react-native-whisper-stt';
+} from 'tinyasr.rn';
 
-// 1. Download the model once (~44 MB, cached in app storage) and load it
-await downloadModel('tiny.en', (e) => console.log(`${Math.round(e.progress * 100)}%`));
-await init({ model: 'tiny.en' });
+// 1. Download the model once (~32 MB, cached in app storage) and load it
+await downloadModel('en-es', (e) => console.log(`${Math.round(e.progress * 100)}%`));
+await init({ model: 'en-es' });
 
 // 2. Listen for results
 const sub = addTranscriptListener(({ id, text, isFinal }) => {
@@ -146,7 +146,7 @@ See [`example/src/App.tsx`](example/src/App.tsx) for a complete app.
 | `cancelDownload(model)` | Cancels a running download: `downloadModel()` rejects with `E_CANCELLED`, and the partial file is deleted. |
 | `getModelPath(model?)` | Path of a downloaded model, or `null`. |
 | `deleteModel(model)` | Deletes a downloaded model (and cancels a download of it in progress). |
-| `init({ model?, modelPath? })` | Loads a registry model (default `tiny.en`) or your own ggml file. |
+| `init({ model?, modelPath? })` | Loads a registry model (default `en-es`) or your own `.tzf` file. |
 | `isInitialized()` | Whether a model is loaded. |
 | `release()` | Frees the model. |
 | `requestMicrophonePermission()` | Asks for microphone access if not decided yet; resolves with whether it's granted. |
@@ -161,9 +161,9 @@ See [`example/src/App.tsx`](example/src/App.tsx) for a complete app.
 
 | Option | Default | Description |
 |---|---|---|
-| `language` | `"en"` / `"auto"` | Spoken language as a Whisper code (`"de"`, `"hi"`, `"ja"`, ...) or `"auto"`. Default `"en"` with a `.en` model, `"auto"` with a multilingual one. See [Languages](#languages). |
-| `languages` | all | With `"auto"`: the languages to choose from, e.g. `["en", "de"]`. |
-| `prompt` | none | Vocabulary hint: names and terms you expect, e.g. `"Israr Khan, Zerodha, Kubernetes"`. See below. |
+| `language` | the model's first | Spoken language: a code of the loaded model (`"en"`, `"es"`, ...), or `"auto"`. See [Languages](#languages). |
+| `languages` | the model's | With `"auto"`: the languages to choose from, e.g. `["en", "es"]`. |
+| `prompt` | none | Names and terms you expect, e.g. `"Israr Khan, Zerodha, Kubernetes"`. See below. |
 | `endSilenceMs` | `700` | Pause that ends an utterance. Lower gives faster finals but more fragmented sentences. |
 | `livePartials` | `true` | Emit partial results while someone is speaking. |
 | `partialIntervalMs` | `600` | Minimum time between partials. |
@@ -171,47 +171,36 @@ See [`example/src/App.tsx`](example/src/App.tsx) for a complete app.
 | `preRollMs` | `800` | Audio kept from before speech onset, so soft starts aren't cut. |
 | `minUtteranceMs` | `1000` | Shorter utterances are merged with the next one. |
 | `maxUtteranceMs` | `20000` | Forced cut for very long monologues. |
-| `foregroundService` | `true` | Android: keep transcribing in the background / screen off. (iOS: see [Background recording](#background-recording).) |
+| `foregroundService` | `true` | Android: keep transcribing in the background / screen off. `false` if the app [leaves the service out](#recording-only-in-the-foreground). (iOS: see [Background recording](#background-recording).) |
 | `notificationTitle` / `notificationText` | `"Transcribing"` / `"Listening and transcribing on device"` | Android: text of the foreground-service notification. |
 | `audioFile` | none | Transcribe a 16 kHz mono 16-bit WAV file instead of the microphone. It is fed in real time, as if spoken, so a 1-minute file takes a minute: meant for tests and demos. A relative path is resolved in the app's Documents folder (iOS) or external files folder (Android); absolute paths and `file://` URLs also work. No microphone permission is needed. |
 
-### Vocabulary hint (`prompt`)
+### Names and terms (`prompt`)
 
-Whisper often misspells rare names, e.g. "Israr" as "Israel". Pass the words you expect and it will prefer them:
+Speech recognizers misspell rare names. Pass the ones you expect, separated by commas, and they are preferred over similar-sounding words:
 
 ```ts
 await startRecording({ prompt: 'Israr Khan, Zerodha, Kubernetes' });
 ```
 
-Whisper treats the prompt as text that came just before the audio, so it nudges spelling without forcing it. Keep it short (a few names or terms, comma-separated): long prompts slow each run down and can make Whisper repeat prompt words.
+On 200 English test sentences (FLEURS), each run with its own names plus five unrelated ones, 232 of 263 names came out right instead of 200, and none of the unrelated names appeared in the text.
 
 ### Languages
 
-The `.en` models only know English. For other languages, download a multilingual model (`tiny`, `base` or `small`) and pass `language`:
+Each [model](#models) knows one group of languages. Pass the one that is spoken:
 
 ```ts
-await downloadModel('base');
-await init({ model: 'base' });
+await downloadModel('fr-de');
+await init({ model: 'fr-de' });
 
-await startRecording({ language: 'de' }); // known language: fastest and most accurate
-await startRecording({ language: 'auto', languages: ['en', 'de'] }); // speakers switch between these
+await startRecording({ language: 'de' }); // known language: the most reliable
+await startRecording({ language: 'auto' }); // French or German, detected for each sentence
 ```
 
-With `"auto"`, each utterance is detected separately, so a conversation can switch languages between sentences, and every transcript event says which language it was transcribed as (`language`). Detection is one extra encoder pass per utterance. On a second or two of speech it can confuse similar-sounding languages, so:
+With `"auto"`, each utterance is detected separately, so a conversation can switch languages between sentences, and every transcript event says which language it was transcribed as (`language`). Detection runs on the phone too. When an utterance is too short to tell, the library reuses the last language it detected with confidence.
 
-- Pass `languages` whenever you know which ones to expect. Detection then only chooses among those.
-- When an utterance is too short to tell, the library reuses the last language it detected with confidence.
-
-**Hindi needs `small`.** `tiny` and `base` write Hindi in Latin or Urdu script instead of Devanagari, and most of it is wrong; the library logs a warning if you ask for Hindi with them. On 15 FLEURS test sentences, `base` got about 100% of characters wrong, while `small` wrote everything in Devanagari with about 27% of characters wrong. With `small`, the library also blocks Urdu-script output for Hindi.
-
-Measured on an iPhone 13 Pro (21 real-speech sentences, the language switching every sentence between German, Hindi, Spanish, French, Arabic, Chinese and English, `languages` set to those 7):
-
-| Model | Language detected correctly | Characters wrong | Final text after speech ends (median) |
-|---|---|---|---|
-| `base` | 20 / 21 | Spanish 2%, German 4%, English 4%, Chinese 10%, French 11%, Arabic 13%, Hindi unusable | 0.8 s |
-| `small` | 21 / 21 | German 1%, Spanish 2%, English 3%, French 6%, Arabic 9%, Chinese 12%, Hindi 37% | 1.2 s |
-
-Three sentences per language, so these are rough figures. Android phones get the same accuracy at lower speed; see [Performance](#performance).
+- It chooses among the loaded model's languages only. To go from, say, English to Hindi, load the other model with `init()`.
+- **Hindi and Urdu sound almost the same**, and detection confuses them often (about 1 in 4 test sentences). Set `language: 'hi'` or `'ur'` if you can.
 
 ### Error codes
 
@@ -219,83 +208,91 @@ Three sentences per language, so these are rough figures. Android phones get the
 
 ## Models
 
-| Model | Size | Notes |
+| Model | Languages | Download |
 |---|---|---|
-| `tiny.en` (default) | 44 MB | Fastest. Good for most live transcription on Android, and the one to use on older phones. |
-| `base.en` | 82 MB | Noticeably better with names and accents, and fewer repetition glitches. On iPhones (Metal) it runs about as fast as `tiny.en`; on Android CPUs ~1.5–2× slower. |
-| `tiny` / `base` / `small` | 44 / 82 / 264 MB | Multilingual (99 languages), see [Languages](#languages). Slightly worse at English than the `.en` model of the same size. |
+| `en-es` (default) | English, Spanish | 32 MB |
+| `fr-de` | French, German | 32 MB |
+| `ar` | Arabic | 31 MB |
+| `hi-ur` | Hindi, Urdu | 32 MB |
 
-All are 8-bit (q8_0) ggml models from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp). Models are downloaded at runtime when you call `downloadModel()` (nothing is downloaded automatically) and kept in app storage, excluded from iCloud backup. `onProgress` gets `{ bytesWritten, totalBytes, progress }` for a progress bar; the example app shows one with a cancel button.
+They are [TinyASR's models](https://huggingface.co/TelegramMessenger/TinyASR). Models are downloaded at runtime when you call `downloadModel()` (nothing is downloaded automatically) and kept in app storage, excluded from iCloud backup. `onProgress` gets `{ bytesWritten, totalBytes, progress }` for a progress bar; the example app shows one with a cancel button.
 
 If the connection drops (a timeout, Wi-Fi lost, airplane mode), the download retries and continues from the bytes it already has. After about 30 s without progress it gives up with `E_DOWNLOAD`, but keeps what it downloaded: calling `downloadModel()` again continues from there.
 
-To use your own ggml file (another size, or one bundled with your app), pass `init({ modelPath })`.
+TinyASR publishes models for more languages, which this library hasn't tested. To try one, or to bundle a model with your app, unpack it and pass `init({ modelPath })`.
 
 ## Background recording
 
 ### iOS
 
-With `audio` in `UIBackgroundModes` (see [Installation](#ios)), recording continues with the app in the background or the screen locked. As on Android, start recording while the app is in the foreground.
-
-iOS doesn't allow GPU work in the background. The library switches to a CPU copy of the model when the app leaves the foreground (loaded on first need, ~0.1 s) and back to Metal when it returns. Live partials pause in the background, since nobody can see them; final text keeps arriving.
+With `audio` in `UIBackgroundModes` (see [Installation](#ios)), recording continues with the app in the background or the screen locked. As on Android, start recording while the app is in the foreground. Live partials pause in the background, since nobody can see them; final text keeps arriving.
 
 ### Android
 
 With `foregroundService: true`, a microphone foreground service shows a "Transcribing" notification and holds a partial wake lock. Transcription then continues with the app in the background or the screen off. Recording must be **started while the app is in the foreground**, which is an Android requirement.
 
-Some manufacturers (for example vivo) confine background apps to the slow CPU cores even with a foreground service. The library checks which cores it may use before each run and adapts its thread count, so background latency stays close to foreground.
+Many phones confine background apps to their slow CPU cores even with a foreground service. The library checks which cores it may use before each run, adapts its thread count, and then transcribes only finished utterances.
 
-### Long sessions, tested
+### Store requirements
 
-With the real microphone and the screen off or locked the whole time:
+- **Google Play:** apps that target Android 14 or later must declare their foreground service types in the Play Console and explain why they need them. For this library that is the microphone type.
+- **App Store:** Apple can reject apps that enable the `audio` background mode without a feature that really uses it.
 
-| | iPhone 13 Pro | vivo V2231 (Android) |
-|---|---|---|
-| Length | 60 min | 50 min |
-| Audio lost while recording | None beyond the interruptions below | 0.1 s, at the start |
-| App suspended or killed by the system | Never | Never |
+### Recording only in the foreground
 
-The iPhone session was interrupted 9 times by phone calls and a timer. Each time recording resumed by itself about 0.9 s after the interruption ended. Audio during an interruption is not recorded, because the system has the microphone. `addRecordingStateListener` reports both moments, on Android too, so you can show a "paused" state.
+If your app doesn't need background recording, leave it out. With Expo, set `backgroundAudio: false` in the [plugin](#expo). Without Expo, don't add `audio` to `UIBackgroundModes`, and remove the service in your app's `AndroidManifest.xml`:
 
-These two phones are the only ones tested this long so far. Other manufacturers may restrict background apps differently.
+```xml
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"
+        tools:node="remove" />
+    <application>
+        <service android:name="com.tinyasrrn.recorder.RecordingService"
+            tools:node="remove" />
+    </application>
+</manifest>
+```
+
+This removes the permission from the whole app, so keep it if another library records in the background. With Expo, list it under `android.permissions` to keep it.
+
+Call `stopRecording()` when the app leaves the foreground: Android may otherwise keep the recording open but deliver only silence.
 
 ## Performance
 
-Final text after the speaker stops, measured on three phones with the same recordings. The English test is 16 utterances from LibriSpeech (3 minutes); the 7-language test is 21 sentences (5 minutes) switching language every sentence, spoken back to back with no breaks, which is harder than a real conversation.
+**Speed.** Time from the end of speech to the final text, live in the example app on a 3-minute English recording (16 LibriSpeech utterances):
 
-| | iPhone 13 Pro | vivo V2231 (Dimensity 7200, 2023) | Redmi Note 5 Pro (Snapdragon 636, 2018) |
+| iPhone 13 Pro | vivo V2231 (Dimensity 7200, 2023) | Redmi Note 5 Pro (Snapdragon 636, 2018) |
+|---|---|---|
+| no wait to speak of | 0.5 s at most | 0.9 s (3.3 s at most) |
+
+About 9% of the words were wrong on each phone.
+
+**Accuracy.** Words wrong on 200 test sentences per language (FLEURS, read speech), next to 8-bit versions of OpenAI's Whisper, run on a computer:
+
+| Language | TinyASR (32 MB) | Whisper small (264 MB) | Whisper base (82 MB) |
 |---|---|---|---|
-| English, `tiny.en` | | | 2.4 s (max 4.6 s) |
-| English, `base.en` | 0.4 s (max 0.8 s) | 0.9 s (max 4.1 s) | 4.0 s (max 7.4 s) |
-| 7 languages, `tiny` | | | 4.3 s (max 9.0 s) |
-| 7 languages, `base` | 0.8 s | | 5.6 s (max 18 s) |
-| 7 languages, `small` | 1.2 s (max 2.6 s) | 3.9 s (max 9.5 s) | |
+| English | 9.7% | **6.3%** | 9.9% |
+| Spanish | 4.9% | 6.1% | 10.9% |
+| German | **7.8%** | 10.2% | 19.9% |
+| French | **9.3%** | 14.1% | 26.9% |
+| Arabic | **4.6%** | 27.7% | 47.1% |
+| Urdu | **13.8%** | 39.3% | 54.1% |
+| Hindi | **12.1%** | 67.8% | 103.5% |
 
-Medians unless marked. English accuracy was the same on every phone (10.5% of words wrong with `base.en`, and with `tiny.en` on the same set); only the speed differs. On the multilingual test, `small` got 10% of characters wrong on both the iPhone and the vivo.
+The Spanish difference is too small to call. Real conversations are harder than read sentences: on English meetings about 33% of the words were wrong, and on noisy Hindi phone calls 27%.
 
-### Compared with whisper.rn
+**Long sessions.** One hour with the real microphone. The Android screens were off throughout; the iPhone was locked after the first 15 minutes:
 
-[whisper.rn](https://github.com/mybigday/whisper.rn) also runs whisper.cpp in React Native. Both libraries transcribed the English recording above live on the vivo V2231, with the same `base.en` q8_0 model:
+- **Android** (vivo and Redmi): about 0.1 s of audio lost in the whole hour, and the app was never stopped.
+- **iPhone**: a timer and phone calls interrupted it three times, and recording came back within a second each time. The audio during an interruption is lost.
 
-| | Words wrong | Final text after speech ends (median) | Slowest |
-|---|---|---|---|
-| react-native-whisper-stt, default settings | **10.5%** | **1.0 s** | **2.5 s** |
-| whisper.rn 0.8.0-rc.4, tuned (`audioCtx: 'auto'` for finals) | 16.3% | 3.7 s | 8.7 s |
-| whisper.rn 0.8.0-rc.4, settings of its example app | 11.1% | 19.5 s | 33.4 s |
+## Known limits
 
-One run each in December 2026, on one phone and one 3-minute recording. The phone was slightly warmer for the tuned whisper.rn run (31 °C against 27 °C) but never throttled. On an iPhone 13 Pro the two were level in an earlier comparison with whisper.rn 0.8.0-rc.3 (10.7% against 11.0% of words wrong, both about 0.4 s), so the difference is on Android CPUs. The benchmark screen is [`example/src/Bench.tsx`](example/src/Bench.tsx).
-
-### Choosing a model
-
-- **iPhones** (Metal GPU): `base.en` costs about the same as `tiny.en`; for other languages, `small` is fast enough for live use.
-- **Mid-range Android** (like the vivo above): `tiny.en` or `base.en` for English. `small` works for other languages but the final text lags 3–4 s.
-- **Older Android** (Snapdragon 6xx class, around 2018): `tiny.en` for English. For other languages `tiny` is the usable choice, and it falls behind on long stretches of speech without pauses.
-
-On iOS, the first launch after installing compiles the Metal shaders (~10 s on an iPhone 13 Pro, cached by iOS afterwards). The library starts this as soon as the module loads, so it normally finishes while the model downloads. If the model is already on the device, the first `init()` waits for whatever is left of the compile.
-
-On Android, arm64 apps contain two builds of whisper.cpp (about 1.9 MB more): one using the dot-product and fp16 instructions of newer CPUs (Cortex-A55/A75 and later), and a plain ARMv8.0 one for older chips such as the Snapdragon 625, 636 and 660. The library picks one at startup from the CPU's reported features.
-
-On slow phones the library also skips work it can't afford. It measures each phone's speed, and when a retry after a repetition glitch would take more than 3 s it cuts the repeated text instead; Whisper's re-decoding of low-confidence text is skipped the same way. On the Redmi this kept one bad sentence from delaying the ones after it (its slowest pass went from 22 s to 10 s).
+- **Bluetooth microphones aren't used.** On iOS the library keeps recording from the phone's own microphone when a headset or a car connects: a car's microphone delivers phone-call quality, which gave no usable text. Tested by connecting and disconnecting a car's Bluetooth during a recording on an iPhone 13 Pro. Wired headphones and Android headsets haven't been tested yet.
+- **Misheard fragments:** a short or unclear fragment can come out as unrelated words, occasionally a rude one. Apps that show transcripts to other people may want their own filter.
+- **Very long Android recordings:** the wake lock is released after 4 hours as a safety limit, so with the screen off Android may then put the phone to sleep.
+- **Android 9 and older** don't report when another app or a call takes the microphone, so `addRecordingStateListener` stays silent there.
 
 ## Troubleshooting
 
@@ -310,24 +307,20 @@ installer.pods_project.targets.each do |target|
 end
 ```
 
-**iOS app crashes at launch with `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`.** Apps built with the iOS 27 SDK must use the scene lifecycle, and older React Native templates (such as 0.78's) don't. Add a `SceneDelegate` and a `UIApplicationSceneManifest` entry in `Info.plist`; the example app's [`AppDelegate.swift`](example/ios/WhisperSttExample/AppDelegate.swift) and [`Info.plist`](example/ios/WhisperSttExample/Info.plist) show the change.
+**iOS app crashes at launch with `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`.** Apps built with the iOS 27 SDK must use the scene lifecycle, and older React Native templates (such as 0.78's) don't. Add a `SceneDelegate` and a `UIApplicationSceneManifest` entry in `Info.plist`; the example app's [`AppDelegate.swift`](example/ios/TinyAsrExample/AppDelegate.swift) and [`Info.plist`](example/ios/TinyAsrExample/Info.plist) show the change.
 
-**Transcripts show as `<N chars>` in the logs.** The library keeps users' speech out of the system log. To see the text while debugging: on Android run `adb shell setprop log.tag.WhisperStt DEBUG` (and `INFO` to turn it off again); on iOS it is shown in Debug builds.
+**Transcripts show as `<N chars>` in the logs.** The library keeps users' speech out of the system log. To see the text while debugging: on Android run `adb shell setprop log.tag.TinyAsrRn DEBUG` (and `INFO` to turn it off again); on iOS it is shown in Debug builds.
 
-**Final text arrives late on an older Android phone.** Use `tiny.en` for English; see [Choosing a model](#choosing-a-model). With the screen off, some manufacturers (for example Xiaomi's MIUI) limit background apps to two slow cores, so keep the screen on for the fastest results.
+**Final text arrives late on an older Android phone.** With the screen off, some manufacturers (for example Xiaomi's MIUI) limit background apps to two slow cores, so keep the screen on for the fastest results.
 
 ## Contributing
 
-whisper.cpp is a git submodule, so clone with submodules:
-
 ```sh
-git clone --recursive https://github.com/israr002/rn-whisper-stt.git
-# or, in an existing clone:
-git submodule update --init
-yarn
+git clone https://github.com/israr002/tinyasr.rn.git
+cd tinyasr.rn && yarn
+# Builds TinyASR for both platforms (needs Rust: brew install rustup, and an Android NDK)
+yarn build:tinyasr
 yarn example android
-# iOS: builds whisper.cpp into ios/Frameworks/whisper.xcframework first (needs cmake: brew install cmake)
-yarn build:ios-whisper
 cd example/ios && bundle install && bundle exec pod install && cd ../..
 yarn example ios
 ```
@@ -336,9 +329,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-MIT. Bundled and downloaded components:
+MIT. Bundled and downloaded components (notices to include in your app: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)):
 
-- [whisper.cpp](https://github.com/ggml-org/whisper.cpp): MIT
-- [Silero VAD](https://github.com/snakers4/silero-vad) (`silero_vad.onnx` on Android, `ggml-silero-v5.1.2.bin` on iOS): MIT
-- [OpenAI Whisper](https://github.com/openai/whisper) model weights: MIT
-- [ONNX Runtime](https://github.com/microsoft/onnxruntime) (Android): MIT
+- [TinyASR](https://github.com/dkaraush/tinyasr), its language detector and its [models](https://huggingface.co/TelegramMessenger/TinyASR): Apache-2.0
+- [Silero VAD](https://github.com/snakers4/silero-vad) (`silero_vad.onnx`): MIT

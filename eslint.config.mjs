@@ -28,7 +28,7 @@ export default defineConfig([
       'node_modules/',
       'lib/',
       'example/dist/',
-      // whisper.cpp submodule and native build output
+      // native code and build output
       'cpp/',
       '**/build/',
       '**/.cxx/',

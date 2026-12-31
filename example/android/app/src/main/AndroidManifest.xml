@@ -21,11 +21,11 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
-        <!-- Benchmark: adb shell am start -a android.intent.action.VIEW -d "whispersttbench://run?file=session.wav&seconds=192" -->
+        <!-- Benchmark: adb shell am start -a android.intent.action.VIEW -d "tinyasrbench://run?file=session.wav&seconds=192" -->
         <intent-filter>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.DEFAULT" />
-            <data android:scheme="whispersttbench" />
+            <data android:scheme="tinyasrbench" />
         </intent-filter>
       </activity>
     </application>
