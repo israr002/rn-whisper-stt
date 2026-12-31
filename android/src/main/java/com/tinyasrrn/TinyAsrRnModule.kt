@@ -2,6 +2,7 @@ package com.tinyasrrn
 
 import android.Manifest
 import android.app.ActivityManager
+import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -144,10 +145,21 @@ class TinyAsrRnModule(reactContext: ReactApplicationContext) :
     val candidates = languagesOption(options).orEmpty()
     languageProblem(listOfNotNull(language?.takeIf { it != "auto" }) + candidates)?.let { return promise.reject(E_MODEL, it) }
 
+    // An app can leave the service out of its manifest (the Expo plugin's backgroundAudio: false)
+    val wantsService = options.bool("foregroundService")
+    val hasService = hasRecordingService()
+    if (wantsService == true && !hasService) {
+      return promise.reject(
+        E_RECORDING,
+        "foregroundService: true needs the recording service, which this app's manifest removes " +
+          "(backgroundAudio: false in the Expo plugin)",
+      )
+    }
+
     // Android 14+ refuses a microphone foreground service without RECORD_AUDIO (only possible here
     // with audioFile) or while the app is in the background; the refusal is thrown inside the
     // service on the main thread, so it must be avoided up front rather than caught here.
-    usingService = (options.bool("foregroundService") ?: true) && hasMicPermission()
+    usingService = (wantsService ?: true) && hasService && hasMicPermission()
     if (usingService) {
       if (!isAppInForeground()) {
         return promise.reject(
@@ -260,6 +272,15 @@ class TinyAsrRnModule(reactContext: ReactApplicationContext) :
   private fun hasMicPermission() =
     ContextCompat.checkSelfPermission(reactApplicationContext, Manifest.permission.RECORD_AUDIO) ==
       PackageManager.PERMISSION_GRANTED
+
+  private fun hasRecordingService() = try {
+    reactApplicationContext.packageManager.getServiceInfo(
+      ComponentName(reactApplicationContext, RecordingService::class.java), 0
+    )
+    true
+  } catch (e: PackageManager.NameNotFoundException) {
+    false
+  }
 
   /** A visible activity: what Android requires to start a microphone foreground service. */
   private fun isAppInForeground(): Boolean {

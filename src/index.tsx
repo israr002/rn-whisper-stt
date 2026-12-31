@@ -97,7 +97,8 @@ export type RecordingOptions = {
   audioFile?: string;
   /**
    * Android: run a microphone foreground service so transcription continues with the app
-   * in the background or the screen off. Default true
+   * in the background or the screen off. Default true, or false if the app's manifest leaves the
+   * service out (the Expo plugin's `backgroundAudio: false`); asking for it then fails.
    */
   foregroundService?: boolean;
   /** Android foreground-service notification text. */
