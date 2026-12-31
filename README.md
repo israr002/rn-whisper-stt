@@ -1,6 +1,6 @@
 # tinyasr.rn
 
-Continuous, offline speech-to-text for React Native that doesn't stop after a pause or a minute, even with the screen locked. Powered by [TinyASR](https://github.com/dkaraush/tinyasr), an open-source recognizer whose models Telegram publishes.
+**TinyASR for React Native.** Continuous, offline speech-to-text that doesn't stop after a pause or a minute, even with the screen locked. Powered by [TinyASR](https://github.com/dkaraush/tinyasr), an open-source recognizer whose models Telegram publishes.
 
 - **Live transcription**: text appears while people speak and is finalized at each pause
 - **On-device and offline**: audio never leaves the phone
