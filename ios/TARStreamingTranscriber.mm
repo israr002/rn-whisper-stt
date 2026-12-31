@@ -82,7 +82,10 @@ static const double kHeartbeatMs = 30000;
   TARStateHandler _onState;
 
   AVAudioEngine *_audioEngine;
-  AVAudioConverter *_converter;
+  AVAudioFormat *_inputFormat; // what the tap was installed with
+  // A route change during an interruption can't restart the engine yet: done when it ends
+  std::atomic<bool> _interrupted;
+  std::atomic<bool> _routeChanged;
   AVAudioFormat *_targetFormat;
   TARVad *_vad;
   std::atomic<bool> _running;
@@ -191,10 +194,12 @@ static const float kRetryMinProb = 0.8f;
   AVAudioSession *session = AVAudioSession.sharedInstance;
   // .measurement turns off the system's voice processing (AGC, noise suppression): raw audio is
   // the most faithful. playAndRecord + mixing keeps other app audio working.
+  // No Bluetooth microphone (AllowBluetoothHFP): a car or headset then takes over the input at
+  // phone-call quality (8 kHz on a car kit), from which the recognizer returned no text at all.
+  // The phone's own microphone keeps recording when one connects.
   if (![session setCategory:AVAudioSessionCategoryPlayAndRecord
                        mode:AVAudioSessionModeMeasurement
                     options:AVAudioSessionCategoryOptionDefaultToSpeaker |
-                            AVAudioSessionCategoryOptionAllowBluetoothHFP |
                             AVAudioSessionCategoryOptionMixWithOthers
                       error:&error] ||
       ![session setActive:YES error:&error]) {
@@ -203,38 +208,70 @@ static const float kRetryMinProb = 0.8f;
   }
 
   _audioEngine = [AVAudioEngine new];
-  AVAudioInputNode *input = _audioEngine.inputNode;
-  AVAudioFormat *inputFormat = [input outputFormatForBus:0];
-  if (inputFormat.sampleRate == 0) {
-    if (errorMessage) *errorMessage = @"No microphone input available";
-    return NO;
-  }
   _targetFormat = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
                                                    sampleRate:kSampleRate
                                                      channels:1
                                                   interleaved:NO];
-  _converter = [[AVAudioConverter alloc] initFromFormat:inputFormat toFormat:_targetFormat];
-
   [self resetSegmenter];
-  __weak __typeof(self) weakSelf = self;
-  [input installTapOnBus:0
-              bufferSize:4096
-                  format:inputFormat
-                   block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
-                     [weakSelf onInputBuffer:buffer];
-                   }];
-  [_audioEngine prepare];
-  if (![_audioEngine startAndReturnError:&error]) {
-    [input removeTapOnBus:0];
-    if (errorMessage) *errorMessage = [NSString stringWithFormat:@"Audio engine: %@", error.localizedDescription];
-    return NO;
-  }
+  _interrupted = false;
+  _routeChanged = false;
+  if (![self connectInput:errorMessage]) return NO;
   _running = true;
 
   [NSNotificationCenter.defaultCenter addObserver:self
                                          selector:@selector(onInterruption:)
                                              name:AVAudioSessionInterruptionNotification
                                            object:session];
+  // Headphones plugged in or out, a Bluetooth headset connecting: the engine stops by itself
+  [NSNotificationCenter.defaultCenter addObserver:self
+                                         selector:@selector(onConfigurationChange:)
+                                             name:AVAudioEngineConfigurationChangeNotification
+                                           object:nil];
+  return YES;
+}
+
+/// Taps the microphone in its current format and starts the engine. The format belongs to the
+/// current route (built-in microphone, headset), so this runs again after a route change.
+- (BOOL)connectInput:(NSString **)errorMessage {
+  AVAudioInputNode *input = _audioEngine.inputNode;
+  AVAudioFormat *inputFormat = [input outputFormatForBus:0];
+  if (inputFormat.sampleRate == 0 || inputFormat.channelCount == 0) {
+    if (errorMessage) *errorMessage = @"No microphone input available";
+    return NO;
+  }
+  // The converter belongs to the tap and follows the buffers' real format: right after a route
+  // change the node can still report the previous route's
+  __block AVAudioConverter *converter = nil;
+  AVAudioFormat *targetFormat = _targetFormat;
+  __weak __typeof(self) weakSelf = self;
+  // AVAudioEngine reports a format it doesn't accept by raising an exception, which would
+  // crash the host app
+  @try {
+    [input installTapOnBus:0
+                bufferSize:4096
+                    format:nil // the node's own: a format of another route raises
+                     block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
+                       if (!converter || ![converter.inputFormat isEqual:buffer.format]) {
+                         converter = [[AVAudioConverter alloc] initFromFormat:buffer.format toFormat:targetFormat];
+                       }
+                       [weakSelf onInputBuffer:buffer converter:converter];
+                     }];
+    [_audioEngine prepare];
+    NSError *error = nil;
+    if (![_audioEngine startAndReturnError:&error]) {
+      [input removeTapOnBus:0];
+      if (errorMessage) *errorMessage = [NSString stringWithFormat:@"Audio engine: %@", error.localizedDescription];
+      return NO;
+    }
+  } @catch (NSException *exception) {
+    @try {
+      [input removeTapOnBus:0];
+    } @catch (NSException *ignored) {
+    }
+    if (errorMessage) *errorMessage = [NSString stringWithFormat:@"Audio engine: %@", exception.reason];
+    return NO;
+  }
+  _inputFormat = inputFormat;
   return YES;
 }
 
@@ -296,7 +333,7 @@ static const float kRetryMinProb = 0.8f;
 }
 
 /// Runs on the real-time audio thread: convert to 16 kHz mono and hand off.
-- (void)onInputBuffer:(AVAudioPCMBuffer *)buffer {
+- (void)onInputBuffer:(AVAudioPCMBuffer *)buffer converter:(AVAudioConverter *)converter {
   if (!_running) return;
   double ratio = kSampleRate / buffer.format.sampleRate;
   AVAudioFrameCount capacity = (AVAudioFrameCount)(buffer.frameLength * ratio) + 32;
@@ -304,17 +341,17 @@ static const float kRetryMinProb = 0.8f;
 
   __block BOOL consumed = NO;
   NSError *error = nil;
-  [_converter convertToBuffer:out
-                        error:&error
-           withInputFromBlock:^AVAudioBuffer *(AVAudioPacketCount n, AVAudioConverterInputStatus *status) {
-             if (consumed) {
-               *status = AVAudioConverterInputStatus_NoDataNow;
-               return nil;
-             }
-             consumed = YES;
-             *status = AVAudioConverterInputStatus_HaveData;
-             return buffer;
-           }];
+  [converter convertToBuffer:out
+                       error:&error
+          withInputFromBlock:^AVAudioBuffer *(AVAudioPacketCount n, AVAudioConverterInputStatus *status) {
+            if (consumed) {
+              *status = AVAudioConverterInputStatus_NoDataNow;
+              return nil;
+            }
+            consumed = YES;
+            *status = AVAudioConverterInputStatus_HaveData;
+            return buffer;
+          }];
   if (error || out.frameLength == 0) return;
 
   std::vector<float> samples(out.floatChannelData[0], out.floatChannelData[0] + out.frameLength);
@@ -332,6 +369,7 @@ static const float kRetryMinProb = 0.8f;
         type == AVAudioSessionInterruptionTypeBegan ? @"began" : @"ended",
         note.userInfo[AVAudioSessionInterruptionReasonKey], note.userInfo[AVAudioSessionInterruptionOptionKey]);
   if (type == AVAudioSessionInterruptionTypeBegan) {
+    _interrupted = true;
     _onState(@"interrupted");
   } else if (_running) {
     // Resume after the interruption ends (call declined/ended). The notification arrives on the
@@ -347,12 +385,63 @@ static const float kRetryMinProb = 0.8f;
     if (!_running || !_audioEngine) return;
     NSError *error = nil;
     [AVAudioSession.sharedInstance setActive:YES error:&error];
-    if ([_audioEngine startAndReturnError:&error]) {
+    _interrupted = false;
+    NSString *message = nil;
+    BOOL started;
+    if (_routeChanged.exchange(false)) {
+      started = [self reconnectInput:&message];
+    } else {
+      started = [_audioEngine startAndReturnError:&error];
+      message = error.localizedDescription;
+    }
+    if (started) {
       _onState(@"resumed");
     } else {
-      _onError([NSString stringWithFormat:@"Could not resume recording: %@", error.localizedDescription]);
+      _onError([NSString stringWithFormat:@"Could not resume recording: %@", message]);
     }
   }
+}
+
+/// The engine has stopped itself. Posted on an arbitrary thread, and the engine must not be
+/// changed from inside the notification, so restart on another queue
+- (void)onConfigurationChange:(NSNotification *)note {
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    @synchronized(self) { // against stopWithCompletion and a resume after an interruption
+      if (!self->_running || !self->_audioEngine || note.object != self->_audioEngine) return;
+      if (self->_interrupted) { // can't start now: -resumeAfterInterruption does it
+        self->_routeChanged = true;
+        return;
+      }
+      // Also posted when nothing that matters to us changed
+      AVAudioFormat *format = [self->_audioEngine.inputNode outputFormatForBus:0];
+      const BOOL unchanged = self->_audioEngine.isRunning && [format isEqual:self->_inputFormat];
+      NSLog(@"[TinyAsrRn] Audio configuration changed: engine %@, input %.0f Hz, %u ch",
+            self->_audioEngine.isRunning ? @"running" : @"stopped", format.sampleRate, format.channelCount);
+      if (unchanged) return;
+      NSString *message = nil;
+      if ([self reconnectInput:&message]) {
+        NSLog(@"[TinyAsrRn] Audio route changed: recording restarted at %.0f Hz", self->_inputFormat.sampleRate);
+      } else {
+        self->_onError([NSString stringWithFormat:@"Recording stopped when the audio route changed: %@", message]);
+      }
+    }
+  });
+}
+
+/// Caller holds @synchronized(self). A new engine: the old one keeps the previous route's format.
+/// The new route can take a moment to be ready, so a failure is retried
+- (BOOL)reconnectInput:(NSString **)errorMessage {
+  @try {
+    [_audioEngine.inputNode removeTapOnBus:0];
+    [_audioEngine stop];
+  } @catch (NSException *ignored) {
+  }
+  for (int attempt = 0; attempt < 4; attempt++) {
+    if (attempt > 0) [NSThread sleepForTimeInterval:0.5];
+    _audioEngine = [AVAudioEngine new];
+    if ([self connectInput:errorMessage]) return YES;
+  }
+  return NO;
 }
 
 - (void)stopWithCompletion:(dispatch_block_t)completion {
@@ -366,6 +455,7 @@ static const float kRetryMinProb = 0.8f;
     _fileTimer = nil;
   } else {
     [NSNotificationCenter.defaultCenter removeObserver:self name:AVAudioSessionInterruptionNotification object:nil];
+    [NSNotificationCenter.defaultCenter removeObserver:self name:AVAudioEngineConfigurationChangeNotification object:nil];
     @synchronized(self) { // a resume after an interruption may be in progress
       [_audioEngine.inputNode removeTapOnBus:0];
       [_audioEngine stop];
