@@ -1,19 +1,17 @@
 # Third-party notices
 
-react-native-whisper-stt is MIT licensed (see LICENSE). The npm package also contains the components
+tinyasr.rn is MIT licensed (see LICENSE). The npm package also contains the components
 below, and apps built with it include them. Keep these notices in your app's licence screen.
 
 | Component | Where | Licence |
 | --- | --- | --- |
-| [whisper.cpp / ggml](https://github.com/ggml-org/whisper.cpp) | Android and iOS | MIT, `cpp/whisper.cpp/LICENSE` |
 | [TinyASR](https://github.com/dkaraush/tinyasr) | Android and iOS | Apache-2.0, `cpp/tinyasr/LICENSE` |
+| [tinylid model](https://huggingface.co/TelegramMessenger/TinyASR) (`tinylid.bin`) | Android and iOS | Apache-2.0, `cpp/tinyasr/LICENSE` |
 | [Rust standard library](https://github.com/rust-lang/rust) | Inside the TinyASR libraries | MIT or Apache-2.0 |
 | [Silero VAD](https://github.com/snakers4/silero-vad) (`silero_vad.onnx`) | Android and iOS | MIT, below |
 
 Not in the package, but part of your app or downloaded by it:
 
-- [ONNX Runtime](https://github.com/microsoft/onnxruntime) (Android, added by Gradle): MIT
-- [OpenAI Whisper](https://github.com/openai/whisper) models: MIT
 - [TinyASR models](https://huggingface.co/TelegramMessenger/TinyASR): Apache-2.0
 
 ## Silero VAD

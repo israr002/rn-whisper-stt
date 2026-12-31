@@ -196,7 +196,6 @@ function App({
           new Promise<void>((resolve) => setTimeout(resolve, seconds * 1000))
       )
       .then(() => stopRecording())
-      .then((text) => console.log('transcribedText', text))
       .catch((e) => {
         console.error('autoRecord failed', e?.message, e?.stack);
         setStatus(`Failed: ${e.message}`);
@@ -213,8 +212,7 @@ function App({
     if (recording) {
       setRecording(false);
       // Resolves after the last utterance is transcribed; segments already arrived as events
-      const transcribedText = await stopRecording();
-      console.log('transcribedText', transcribedText);
+      await stopRecording();
       return;
     }
     if (!(await requestPermissions())) {

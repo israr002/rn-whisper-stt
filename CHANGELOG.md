@@ -1,0 +1,14 @@
+# Changelog
+
+## 0.1.0
+
+First release.
+
+- Live, on-device speech-to-text for React Native on iOS and Android, powered by [TinyASR](https://github.com/dkaraush/tinyasr).
+- Models for English and Spanish (`en-es`, the default), French and German (`fr-de`), Arabic (`ar`), and Hindi and Urdu (`hi-ur`), downloaded on demand with resume, cancel and checksum verification.
+- Partial text while people speak and final text at each pause.
+- Language detection for each sentence among a model's languages (`language: 'auto'`).
+- `prompt` for names and terms the recognizer should prefer.
+- Recording continues in the background and with the screen locked, and resumes after a phone call or another interruption.
+- Expo config plugin. `backgroundAudio: false` leaves out the iOS background mode and the Android recording service.
+- Requires the React Native New Architecture.
