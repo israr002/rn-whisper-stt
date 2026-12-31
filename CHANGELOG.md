@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- README: a short clip of the example app transcribing live speech, and a note on error rates above 100%. No code changes.
+
 ## 0.1.0
 
 First release.

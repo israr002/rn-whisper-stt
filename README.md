@@ -9,6 +9,10 @@
 - **English, Spanish, French, German, Arabic, Hindi and Urdu**, with optional language detection for each sentence
 - **iOS and Android**, React Native New Architecture (TurboModule)
 
+<img src="https://raw.githubusercontent.com/israr002/tinyasr.rn/main/docs/demo.gif" alt="The example app on an Android phone writing text while someone speaks" width="360">
+
+The example app on a vivo V2231, recorded at real speed. Grey text is still being spoken; black text is final.
+
 This is an independent project. It is not made by, or affiliated with, Telegram or the authors of TinyASR. It is also not related to whisper.rn or llama.rn.
 
 ## How it works
@@ -280,7 +284,11 @@ About 9% of the words were wrong on each phone.
 | Urdu | **13.8%** | 39.3% | 54.1% |
 | Hindi | **12.1%** | 67.8% | 103.5% |
 
-The Spanish difference is too small to call. Real conversations are harder than read sentences: on English meetings about 33% of the words were wrong, and on noisy Hindi phone calls 27%.
+The Spanish difference is too small to call. A figure above 100% means the model added words that weren't spoken, so it made more mistakes than there were words.
+
+English is where Whisper is strongest: on clean read sentences Whisper small made fewer mistakes. On harder English (meetings, accented speech and phone calls, 440 recordings), TinyASR and Whisper's English-only base model came out about level, with neither clearly ahead.
+
+Real conversations are harder than read sentences for every recognizer: about a third of the words in English meetings were wrong, and 27% on noisy Hindi phone calls.
 
 **Long sessions.** One hour with the real microphone. The Android screens were off throughout; the iPhone was locked after the first 15 minutes:
 
