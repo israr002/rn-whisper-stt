@@ -302,8 +302,8 @@ Time taken, in the example app with the `en-es` model:
 |---|---|---|---|
 | 3 minutes, WAV | 3 s | 8 s | 29 s |
 | 3 minutes, M4A | 3 s | 16 s | 29 s |
-| 30 minutes, M4A | 29 s | about 4 min | about 5 min |
-| 1 hour, M4A | 60 s | about 8.5 min | about 14 min |
+| 30 minutes, M4A | 29 s | about 3 min | about 5 min |
+| 1 hour, M4A | 60 s | about 7 min | about 14 min |
 
 On Android a compressed file is decoded by the phone's own decoder while the text is worked out. On the Redmi that costs no extra time; on the vivo its AAC decoder is the slower of the two, so M4A takes longer than WAV there. Memory use didn't grow with the length of the recording.
 

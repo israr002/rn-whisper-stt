@@ -115,7 +115,7 @@ Functions: `downloadModel`, `cancelDownload`, `getModelPath`, `deleteModel`, `mo
 
 - Live: time from the end of speech to the final text on a 3-minute English recording was too short to notice on an iPhone 13 Pro, at most 0.5 s on a vivo V2231 (2023), and 0.9 s on a Redmi Note 5 Pro (2018).
 - Long sessions: one hour with the real microphone and the screen off lost about 0.1 s of audio on two Android phones; on the iPhone, recording resumed within a second after each of three interruptions.
-- Files: one hour of M4A audio took 60 s on an iPhone 13 Pro, about 8.5 minutes on the vivo and about 14 minutes on the Redmi.
+- Files: one hour of M4A audio took 60 s on an iPhone 13 Pro, about 7 minutes on the vivo and about 14 minutes on the Redmi.
 - Accuracy, words wrong on 200 read test sentences per language (FLEURS): English 9.7%, Spanish 4.9%, German 7.8%, French 9.3%, Arabic 4.6%, Urdu 13.8%, Hindi 12.1%. The README has figures for 61 more languages on smaller samples. Real conversations are harder: about a third of the words wrong on English meetings.
 
 ## Documentation

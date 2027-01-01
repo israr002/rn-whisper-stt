@@ -2,7 +2,7 @@
 
 ## 0.2.1
 
-- Android: M4A, MP3 and other compressed files are decoded ahead on a thread of their own, while the text is worked out, instead of one frame at a time in between. On a Redmi Note 5 Pro an M4A file now takes as long as a WAV (3 minutes: 34 s before, 29 s now; one hour: about 18 min before, about 14 min now). On a vivo V2231 the phone's AAC decoder is the limit, and the time is unchanged.
+- Android: M4A, MP3 and other compressed files are decoded ahead on a thread of their own, while the text is worked out, instead of one frame at a time in between. On a Redmi Note 5 Pro an M4A file now takes as long as a WAV (3 minutes: 34 s before, 29 s now; one hour: about 18 min before, about 14 min now). On a vivo V2231 the phone's AAC decoder is the limit: a 3-minute file takes as long as before, and one hour went from about 8.5 min to about 7 min.
 - Audio files are given to TinyASR in the same two-second steps on both platforms, so a file's text no longer depends on how the phone's decoder delivers it. On Android a few words of a long file can differ from 0.2.0.
 - `tinyasr.rn/mock`: a mock for testing an app with Jest, where the native code isn't there. See "Testing your app with Jest" in the README.
 - `llms.txt`: a short summary of the library for AI coding assistants, in the repository and the npm package.
