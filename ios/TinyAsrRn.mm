@@ -3,6 +3,7 @@
 #import <AVFoundation/AVFoundation.h>
 
 #import "TAREngine.h"
+#import "TARFileTranscriber.h"
 #import "TARModelStore.h"
 #import "TARStreamingTranscriber.h"
 #import "TAREngine.h"
@@ -13,6 +14,19 @@ static NSString *const kEventTranscript = @"TinyAsrRnTranscript";
 static NSString *const kEventError = @"TinyAsrRnError";
 static NSString *const kEventDownloadProgress = @"TinyAsrRnDownloadProgress";
 static NSString *const kEventRecordingState = @"TinyAsrRnRecordingState";
+static NSString *const kEventFileProgress = @"TinyAsrRnFileProgress";
+
+static NSString *const kFileRunning = @"A file is being transcribed: wait for it, or call cancelTranscribeFile(),";
+
+static NSString *Trimmed(NSString *text) {
+  return [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
+@interface TinyAsrRn ()
+/// transcribeFile() in progress: it has the worker and the model to itself. Atomic: the worker
+/// clears it
+@property (atomic, strong, nullable) TARFileTranscriber *fileJob;
+@end
 
 @implementation TinyAsrRn {
   TAREngine *_engine;
@@ -48,7 +62,7 @@ RCT_EXPORT_MODULE()
 }
 
 - (NSArray<NSString *> *)supportedEvents {
-  return @[ kEventTranscript, kEventError, kEventDownloadProgress, kEventRecordingState ];
+  return @[ kEventTranscript, kEventError, kEventDownloadProgress, kEventRecordingState, kEventFileProgress ];
 }
 
 - (void)startObserving {
@@ -117,6 +131,10 @@ RCT_EXPORT_MODULE()
     reject(@"E_ALREADY_RECORDING", @"Stop recording before loading a model", nil);
     return;
   }
+  if (self.fileJob) {
+    reject(@"E_BUSY", [kFileRunning stringByAppendingString:@" before loading a model"], nil);
+    return;
+  }
   _engineChanges++;
   // After a stopRecording() that is still finishing: it needs the engine it recorded with
   dispatch_group_notify(_stopping, _worker, ^{
@@ -138,6 +156,10 @@ RCT_EXPORT_MODULE()
 - (void)releaseModel:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   if (_transcriber) {
     reject(@"E_ALREADY_RECORDING", @"Stop recording before releasing the model", nil);
+    return;
+  }
+  if (self.fileJob) {
+    reject(@"E_BUSY", [kFileRunning stringByAppendingString:@" before releasing the model"], nil);
     return;
   }
   _engineChanges++;
@@ -178,6 +200,10 @@ RCT_EXPORT_MODULE()
   }
   if (_transcriber) {
     reject(@"E_ALREADY_RECORDING", @"Already recording", nil);
+    return;
+  }
+  if (self.fileJob) {
+    reject(@"E_BUSY", [kFileRunning stringByAppendingString:@" before recording"], nil);
     return;
   }
   NSString *audioFile = options.audioFile();
@@ -305,6 +331,85 @@ RCT_EXPORT_MODULE()
   return @(_transcriber != nil);
 }
 
+#pragma mark - Files
+
+- (void)transcribeFile:(NSString *)path
+               options:(JS::NativeTinyAsrRn::SpecTranscribeFileOptions &)options
+               resolve:(RCTPromiseResolveBlock)resolve
+                reject:(RCTPromiseRejectBlock)reject {
+  if (_engineChanges > 0) {
+    reject(@"E_NOT_INITIALIZED", @"The model is still loading: wait for init() to finish before transcribeFile()", nil);
+    return;
+  }
+  if (!_engine.isLoaded) {
+    reject(@"E_NOT_INITIALIZED", @"Call init() before transcribeFile()", nil);
+    return;
+  }
+  if (_transcriber) {
+    reject(@"E_ALREADY_RECORDING", @"Stop recording before transcribing a file", nil);
+    return;
+  }
+  if (self.fileJob) {
+    reject(@"E_BUSY", @"Another file is being transcribed", nil);
+    return;
+  }
+  // `language` may be "auto"; `languages` (the candidates for detection) must be real codes
+  NSString *language = Trimmed(options.language()).lowercaseString;
+  NSMutableArray<NSString *> *candidates = [NSMutableArray new];
+  if (options.languages()) {
+    auto list = *options.languages();
+    for (size_t i = 0; i < list.size(); i++) {
+      NSString *code = Trimmed(list[i]).lowercaseString;
+      if (code.length && ![candidates containsObject:code]) [candidates addObject:code];
+    }
+  }
+  NSMutableArray<NSString *> *wanted = [candidates mutableCopy];
+  if (language.length && ![language isEqualToString:@"auto"]) [wanted insertObject:language atIndex:0];
+  NSString *problem = [self problemWithLanguages:wanted];
+  if (problem) {
+    reject(@"E_MODEL", problem, nil);
+    return;
+  }
+  // As the model spells them ("zh-Hans")
+  if (language.length) language = [_engine modelCode:language];
+  for (NSUInteger i = 0; i < candidates.count; i++) candidates[i] = [_engine modelCode:candidates[i]];
+  NSString *prompt = Trimmed(options.prompt());
+
+  TARFileTranscriber *job = [[TARFileTranscriber alloc] initWithEngine:_engine
+                                                                  path:path
+                                                              language:language.length ? language : nil
+                                                             languages:candidates.count ? candidates : nil
+                                                                prompt:prompt.length ? prompt : nil];
+  self.fileJob = job;
+  __weak __typeof(self) weakSelf = self;
+  // After a stopRecording() that is still finishing: its last utterance comes first
+  dispatch_group_notify(_stopping, _worker, ^{
+    NSString *code = nil;
+    NSString *message = nil;
+    NSDictionary<NSString *, id> *result = [job
+        runWithProgress:^(double progress, double positionMs, NSDictionary<NSString *, id> *segment) {
+          NSMutableDictionary<NSString *, id> *body = [@{@"progress" : @(progress), @"positionMs" : @(positionMs)} mutableCopy];
+          if (segment) body[@"segment"] = segment;
+          [weakSelf emit:kEventFileProgress body:body];
+        }
+              errorCode:&code
+           errorMessage:&message];
+    self.fileJob = nil; // before the promise settles: the app may start the next thing at once
+    if (result) {
+      resolve(result);
+    } else {
+      reject(code ?: @"E_FILE", message ?: @"File transcription failed", nil);
+    }
+  });
+}
+
+// Not on the worker: the file it cancels is running there
+- (void)cancelTranscribeFile:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  TARFileTranscriber *job = self.fileJob;
+  [job cancel];
+  resolve(@(job != nil));
+}
+
 - (void)requestMicrophonePermission:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [AVAudioSession.sharedInstance requestRecordPermission:^(BOOL granted) {
     resolve(@(granted));
@@ -316,6 +421,7 @@ RCT_EXPORT_MODULE()
 - (void)invalidate {
   [_transcriber stopWithCompletion:^{}];
   _transcriber = nil;
+  [self.fileJob cancel];
   dispatch_async(_worker, ^{
     [self->_engine unload];
   });

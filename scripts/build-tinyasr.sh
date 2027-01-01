@@ -35,7 +35,7 @@ ANDROID="arm64-v8a:aarch64-linux-android armeabi-v7a:thumbv7neon-linux-androidea
 IOS="aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios"
 
 # Skip what is already built, from these versions
-VERSION="$COMMIT rust-$RUST ours-$(cat "$ROOT"/cpp/tinyasr/{vad.rs,transcribe.h,detect.h} "$ROOT/android/src/main/cpp/tinyasrrn.cpp" | cksum | cut -d" " -f1)"
+VERSION="$COMMIT rust-$RUST ours-$(cat "$ROOT"/cpp/tinyasr/{vad.rs,transcribe.h,detect.h,file.h} "$ROOT/android/src/main/cpp/tinyasrrn.cpp" | cksum | cut -d" " -f1)"
 stamp() { [[ $1 == ios ]] && echo "$ROOT/ios/Frameworks/tinyasr.version" || echo "$ROOT/android/tinyasr/version"; }
 todo=""
 for platform in $WANT; do
@@ -136,7 +136,7 @@ if [[ $todo == *android* ]]; then
   # Linked into a shared library here rather than in the app's build: under 1 MB instead of the
   # static library's 30. Only the C API is exported, so everything unused is dropped
   echo '{ global: tinyasr_*; tinylid_*; local: *; };' > "$BUILD/exports.map"
-  symbols=$(grep -ohE '\btiny(asr|lid)_[a-z_]+\(' "$ROOT"/cpp/tinyasr/{transcribe,detect}.h "$ROOT/android/src/main/cpp/tinyasrrn.cpp" |
+  symbols=$(grep -ohE '\btiny(asr|lid)_[a-z_]+\(' "$ROOT"/cpp/tinyasr/{transcribe,detect,file}.h "$ROOT/android/src/main/cpp/tinyasrrn.cpp" |
     tr -d '(' | sort -u)
   for pair in $ANDROID; do
     abi=${pair%%:*} target=${pair#*:}

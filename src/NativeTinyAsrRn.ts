@@ -43,6 +43,32 @@ export interface Spec extends TurboModule {
   stopRecording(): Promise<string>;
   isRecording(): boolean;
 
+  /**
+   * Transcribes an audio file without playing it. One at a time, and not while recording.
+   * Progress arrives as TinyAsrRnFileProgress events.
+   */
+  transcribeFile(
+    path: string,
+    options: {
+      language?: string;
+      languages?: string[];
+      prompt?: string;
+    }
+  ): Promise<{
+    text: string;
+    segments: {
+      text: string;
+      startMs: number;
+      endMs: number;
+      words: { text: string; startMs: number; endMs: number }[];
+    }[];
+    language: string;
+    audioMs: number;
+    elapsedMs: number;
+  }>;
+  /** Cancels the running transcribeFile(); resolves false if none was running. */
+  cancelTranscribeFile(): Promise<boolean>;
+
   /** Asks for microphone access if not decided yet; resolves with whether it's granted. */
   requestMicrophonePermission(): Promise<boolean>;
 

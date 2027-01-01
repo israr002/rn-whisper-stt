@@ -1,8 +1,10 @@
 #include <jni.h>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "detect.h"
+#include "file.h"
 #include "transcribe.h"
 #include "vad.h"
 
@@ -124,6 +126,124 @@ Java_com_tinyasrrn_engine_TinyAsrEngine_nativeDetect(
                                                       ToString(env, candidates).c_str(), &p);
     env->SetFloatArrayRegion(probability, 0, 1, &p);
     return code.empty() ? nullptr : env->NewStringUTF(code.c_str());
+}
+
+// --- A whole recording (file.h) ---
+
+struct Recording {
+    std::unique_ptr<tinyasr_recording::Resampler> resampler;
+    std::vector<float> mono;    // one block of decoded audio, at its own sample rate
+    std::vector<float> pending; // 16 kHz, not given to TinyASR yet
+    tinyasr_recording::Job job;
+};
+
+JNIEXPORT jlong JNICALL
+Java_com_tinyasrrn_engine_TinyAsrEngine_nativeFileNew(JNIEnv *, jobject) {
+    return reinterpret_cast<jlong>(new Recording());
+}
+
+JNIEXPORT void JNICALL
+Java_com_tinyasrrn_engine_TinyAsrEngine_nativeFileFree(JNIEnv *, jobject, jlong ptr) {
+    delete reinterpret_cast<Recording *>(ptr);
+}
+
+// Decoded audio: interleaved PCM, `encoding` an AudioFormat.ENCODING_PCM_* value. Returns how many
+// 16 kHz samples wait for nativeFileRun
+JNIEXPORT jint JNICALL
+Java_com_tinyasrrn_engine_TinyAsrEngine_nativeFileFeed(
+        JNIEnv *env, jobject, jlong ptr, jbyteArray bytes, jint length, jint sampleRate, jint channels, jint encoding) {
+    auto *recording = reinterpret_cast<Recording *>(ptr);
+    if (sampleRate < 1000 || sampleRate > 768000 || channels < 1 || channels > 64 || length < 0 ||
+        length > env->GetArrayLength(bytes)) {
+        ThrowRuntime(env, "Unsupported audio: " + std::to_string(sampleRate) + " Hz, " + std::to_string(channels) + " channels");
+        return 0;
+    }
+    recording->mono.clear();
+    void *data = env->GetPrimitiveArrayCritical(bytes, nullptr);
+    if (!data) return 0; // out of memory: an exception is pending
+    const bool known = tinyasr_recording::PcmToMono(static_cast<const uint8_t *>(data), (size_t) length, channels,
+                                                    encoding, &recording->mono);
+    env->ReleasePrimitiveArrayCritical(bytes, data, JNI_ABORT);
+    if (!known) {
+        ThrowRuntime(env, "Unsupported audio: PCM encoding " + std::to_string(encoding));
+        return 0;
+    }
+    // A decoder may change its output format after the first blocks
+    if (!recording->resampler || recording->resampler->inputRate() != sampleRate) {
+        if (recording->resampler) recording->resampler->Flush(&recording->pending);
+        recording->resampler = std::make_unique<tinyasr_recording::Resampler>(sampleRate);
+    }
+    recording->resampler->Process(recording->mono.data(), recording->mono.size(), &recording->pending);
+    return (jint) recording->pending.size();
+}
+
+// The language of the audio fed so far: the code, or null. `probability` has one element
+JNIEXPORT jstring JNICALL
+Java_com_tinyasrrn_engine_TinyAsrEngine_nativeFileDetect(
+        JNIEnv *env, jobject, jlong ptr, jlong detector, jstring candidates, jfloatArray probability) {
+    const auto *recording = reinterpret_cast<Recording *>(ptr);
+    float p = 0;
+    const std::string code = tinyasr_recording::DetectLanguage(
+            reinterpret_cast<TinylidModel *>(detector), recording->pending.data(), recording->pending.size(),
+            ToString(env, candidates).c_str(), &p);
+    env->SetFloatArrayRegion(probability, 0, 1, &p);
+    return code.empty() ? nullptr : env->NewStringUTF(code.c_str());
+}
+
+// `hint`: UTF-8
+JNIEXPORT void JNICALL
+Java_com_tinyasrrn_engine_TinyAsrEngine_nativeFileStart(
+        JNIEnv *env, jobject, jlong ptr, jlong modelPtr, jint threads, jstring language, jbyteArray hint) {
+    auto *recording = reinterpret_cast<Recording *>(ptr);
+    auto *model = reinterpret_cast<TinyAsrModel *>(modelPtr);
+    if (model->threads != (uint32_t) threads) {
+        tinyasr_set_threads(model->models, (uint32_t) threads);
+        model->threads = (uint32_t) threads;
+    }
+    const std::vector<uint8_t> hintBytes = ToBytes(env, hint);
+    std::string error;
+    if (!recording->job.Start(model->models, ToString(env, language).c_str(),
+                              std::string(hintBytes.begin(), hintBytes.end()), &error)) {
+        ThrowRuntime(env, error);
+    }
+}
+
+// Gives the waiting audio to TinyASR; with `finish`, also ends the recording. Returns the pieces of
+// text that are now complete, as UTF-8 lines "startMs\tendMs\ttext\n", or null when there are none
+JNIEXPORT jbyteArray JNICALL
+Java_com_tinyasrrn_engine_TinyAsrEngine_nativeFileRun(JNIEnv *env, jobject, jlong ptr, jboolean finish) {
+    auto *recording = reinterpret_cast<Recording *>(ptr);
+    if (!recording->job.started()) {
+        ThrowRuntime(env, "The recording wasn't started");
+        return nullptr;
+    }
+    std::vector<tinyasr_recording::Segment> segments;
+    if (finish && recording->resampler) recording->resampler->Flush(&recording->pending);
+    recording->job.Push(recording->pending.data(), recording->pending.size(), &segments);
+    recording->pending.clear();
+    if (finish) recording->job.Finish(&segments);
+    if (segments.empty()) return nullptr;
+    std::string lines;
+    for (const auto &segment : segments) {
+        lines += std::to_string(llround(segment.start * 1000)) + '\t' + std::to_string(llround(segment.end * 1000)) +
+                 '\t' + segment.text;
+        // Then its words, three fields each. Text has no tabs: control characters became spaces
+        for (const auto &word : segment.words) {
+            lines += '\t' + std::to_string(llround(word.start * 1000)) + '\t' + std::to_string(llround(word.end * 1000)) +
+                     '\t' + word.text;
+        }
+        lines += '\n';
+    }
+    // Bytes, not NewStringUTF: that takes modified UTF-8
+    jbyteArray out = env->NewByteArray((jsize) lines.size());
+    env->SetByteArrayRegion(out, 0, (jsize) lines.size(), reinterpret_cast<const jbyte *>(lines.data()));
+    return out;
+}
+
+// 16 kHz samples given to TinyASR so far
+JNIEXPORT jlong JNICALL
+Java_com_tinyasrrn_engine_TinyAsrEngine_nativeFilePushed(JNIEnv *, jobject, jlong ptr) {
+    return (jlong) reinterpret_cast<Recording *>(ptr)->job.pushed();
 }
 
 // --- Voice activity detection (Silero, run by TinyASR) ---

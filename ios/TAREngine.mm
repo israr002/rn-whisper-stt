@@ -4,8 +4,10 @@
 #import <sys/sysctl.h>
 
 #include <atomic>
+#include <memory>
 
 #include "../cpp/tinyasr/detect.h"
+#include "../cpp/tinyasr/file.h"
 #include "../cpp/tinyasr/transcribe.h"
 
 static const int kSampleRate = 16000;
@@ -25,6 +27,7 @@ static uint32_t ThreadCount(void) {
   NSString *_detectorPath;
   tinyasr_models *_models;
   TinylidModel *_detector; // loaded when first needed
+  std::unique_ptr<tinyasr_recording::Job> _file; // the recording being transcribed, if any
   NSArray<NSString *> *_languages;
   NSString *_loadError;
   std::atomic<bool> _background;
@@ -130,20 +133,24 @@ static uint32_t ThreadCount(void) {
   return YES;
 }
 
+- (BOOL)loadDetector {
+  if (_detector) return YES;
+  NSData *model = _detectorPath ? [NSData dataWithContentsOfFile:_detectorPath] : nil;
+  if (model) _detector = tinylid_load((const uint8_t *)model.bytes, model.length);
+  if (!_detector) {
+    NSLog(@"[TinyAsrRn] could not load the language detection model");
+    return NO;
+  }
+  tinylid_set_threads(_detector, ThreadCount());
+  return YES;
+}
+
 - (nullable NSString *)detectLanguage:(const float *)samples
                                 count:(int)count
                            candidates:(NSArray<NSString *> *)candidates
                           probability:(float *)probability {
   const CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
-  if (!_detector) {
-    NSData *model = _detectorPath ? [NSData dataWithContentsOfFile:_detectorPath] : nil;
-    if (model) _detector = tinylid_load((const uint8_t *)model.bytes, model.length);
-    if (!_detector) {
-      NSLog(@"[TinyAsrRn] could not load the language detection model");
-      return nil;
-    }
-    tinylid_set_threads(_detector, ThreadCount());
-  }
+  if (![self loadDetector]) return nil;
   const std::string code = tinyasr_language::Detect(_detector, samples, (size_t)count,
                                                     [candidates componentsJoinedByString:@","].UTF8String, probability);
   NSLog(@"[TinyAsrRn] language=%s p=%.2f audio=%dms total=%.0fms", code.c_str(), *probability, count / 16,
@@ -169,7 +176,81 @@ static uint32_t ThreadCount(void) {
   return [[NSString alloc] initWithBytes:text.data() length:text.size() encoding:NSUTF8StringEncoding] ?: @"";
 }
 
+#pragma mark - A whole recording
+
+- (nullable NSString *)detectLanguageOfRecording:(const float *)samples
+                                           count:(size_t)count
+                                      candidates:(NSArray<NSString *> *)candidates {
+  const CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
+  if (![self loadDetector]) return nil;
+  float probability = 0;
+  const std::string code = tinyasr_recording::DetectLanguage(
+      _detector, samples, count, [candidates componentsJoinedByString:@","].UTF8String, &probability);
+  NSLog(@"[TinyAsrRn] file language=%s p=%.2f total=%.0fms", code.c_str(), probability,
+        (CFAbsoluteTimeGetCurrent() - t) * 1000);
+  return code.empty() ? nil : @(code.c_str());
+}
+
+- (BOOL)beginFileWithLanguage:(NSString *)language hint:(nullable NSString *)hint error:(NSString **)error {
+  _file = std::make_unique<tinyasr_recording::Job>();
+  std::string reason;
+  if (_file->Start(_models, language.UTF8String, hint.UTF8String ?: "", &reason)) return YES;
+  _file.reset();
+  if (error) *error = @(reason.c_str());
+  return NO;
+}
+
+static NSArray<NSDictionary<NSString *, id> *> *SegmentList(const std::vector<tinyasr_recording::Segment> &segments) {
+  NSMutableArray<NSDictionary<NSString *, id> *> *list = [NSMutableArray new];
+  for (const auto &segment : segments) {
+    NSString *text = [[NSString alloc] initWithBytes:segment.text.data()
+                                              length:segment.text.size()
+                                            encoding:NSUTF8StringEncoding];
+    if (!text.length) continue;
+    NSMutableArray<NSDictionary<NSString *, id> *> *words = [NSMutableArray new];
+    for (const auto &word : segment.words) {
+      NSString *wordText = [[NSString alloc] initWithBytes:word.text.data()
+                                                    length:word.text.size()
+                                                  encoding:NSUTF8StringEncoding];
+      if (!wordText.length) continue;
+      [words addObject:@{
+        @"text" : wordText,
+        @"startMs" : @(llround(word.start * 1000)),
+        @"endMs" : @(llround(word.end * 1000)),
+      }];
+    }
+    [list addObject:@{
+      @"text" : text,
+      @"startMs" : @(llround(segment.start * 1000)),
+      @"endMs" : @(llround(segment.end * 1000)),
+      @"words" : words,
+    }];
+  }
+  return list;
+}
+
+- (NSArray<NSDictionary<NSString *, id> *> *)pushFileSamples:(const float *)samples count:(size_t)count {
+  std::vector<tinyasr_recording::Segment> segments;
+  if (_file) _file->Push(samples, count, &segments);
+  return SegmentList(segments);
+}
+
+- (NSArray<NSDictionary<NSString *, id> *> *)finishFile {
+  std::vector<tinyasr_recording::Segment> segments;
+  if (_file) _file->Finish(&segments);
+  return SegmentList(segments);
+}
+
+- (uint64_t)fileSamples {
+  return _file ? _file->pushed() : 0;
+}
+
+- (void)endFile {
+  _file.reset();
+}
+
 - (void)unload {
+  _file.reset(); // before the model it reads
   tinyasr_free(_models); // accepts NULL
   _models = NULL;
   tinylid_free(_detector); // accepts NULL

@@ -14,7 +14,11 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.modules.core.PermissionAwareActivity
 import com.tinyasrrn.recorder.RecordingService
 import com.tinyasrrn.recorder.StreamingTranscriber
+import com.tinyasrrn.engine.FileSegment
 import com.tinyasrrn.engine.TinyAsrEngine
+import com.tinyasrrn.file.FileCancelledException
+import com.tinyasrrn.file.FileInputException
+import com.tinyasrrn.file.FileTranscriber
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -37,6 +41,8 @@ class TinyAsrRnModule(reactContext: ReactApplicationContext) :
   // The last stopRecording(), while it still transcribes the end of the recording
   @Volatile private var stopping: Thread? = null
   private var usingService = false
+  // transcribeFile() in progress. It has the worker and the model to itself
+  @Volatile private var fileJob: FileTranscriber? = null
   private val finalSegments = sortedMapOf<Int, String>()
 
   override fun getName(): String = NAME
@@ -85,11 +91,12 @@ class TinyAsrRnModule(reactContext: ReactApplicationContext) :
 
   override fun loadModel(modelPath: String, promise: Promise) {
     if (transcriber != null) return promise.reject(E_ALREADY_RECORDING, "Stop recording before loading a model")
+    if (fileJob != null) return promise.reject(E_BUSY, "$FILE_RUNNING before loading a model")
     changeEngine(promise) {
       if (engine.initialize(modelPath)) { // frees the current model first, so two are never in memory
-        promise.resolve(null)
+        null
       } else {
-        promise.reject(E_MODEL, "Failed to load model at $modelPath" + (engine.loadError?.let { ": $it" } ?: ""))
+        "Failed to load model at $modelPath" + (engine.loadError?.let { ": $it" } ?: "")
       }
     }
   }
@@ -98,24 +105,30 @@ class TinyAsrRnModule(reactContext: ReactApplicationContext) :
 
   override fun releaseModel(promise: Promise) {
     if (transcriber != null) return promise.reject(E_ALREADY_RECORDING, "Stop recording before releasing the model")
+    if (fileJob != null) return promise.reject(E_BUSY, "$FILE_RUNNING before releasing the model")
     changeEngine(promise) {
       engine.release()
-      promise.resolve(null)
+      null
     }
   }
 
-  /** Runs [change] on the worker, after a stopRecording() that is still finishing. */
-  private fun changeEngine(promise: Promise, change: () -> Unit) {
+  /**
+   * Runs [change] on the worker, after a stopRecording() that is still finishing. [change] returns
+   * what went wrong, or null.
+   */
+  private fun changeEngine(promise: Promise, change: () -> String?) {
     engineChanges.incrementAndGet()
     val job = Runnable {
-      try {
-        change()
-      } catch (e: Exception) {
-        Log.e(LOG_TAG, "Changing the model failed", e)
-        promise.reject(E_MODEL, e.message ?: "Failed to change the model", e)
-      } finally {
-        engineChanges.decrementAndGet()
-      }
+      val outcome = runCatching(change)
+      // Before the promise settles: the app may start recording the moment init() resolves
+      engineChanges.decrementAndGet()
+      outcome.fold(
+        { problem -> if (problem == null) promise.resolve(null) else promise.reject(E_MODEL, problem) },
+        { e ->
+          Log.e(LOG_TAG, "Changing the model failed", e)
+          promise.reject(E_MODEL, e.message ?: "Failed to change the model", e)
+        },
+      )
     }
     val finishing = stopping?.takeIf { it.isAlive } ?: return worker.execute(job)
     // Not on the worker: stopRecording() waits for it
@@ -133,6 +146,7 @@ class TinyAsrRnModule(reactContext: ReactApplicationContext) :
     }
     if (!engine.isInitialized) return promise.reject(E_NOT_INITIALIZED, "Call init() before startRecording()")
     if (transcriber != null) return promise.reject(E_ALREADY_RECORDING, "Already recording")
+    if (fileJob != null) return promise.reject(E_BUSY, "$FILE_RUNNING before recording")
     val audioFile = options.string("audioFile")?.takeIf { it.isNotBlank() }
     if (audioFile == null && ContextCompat.checkSelfPermission(reactApplicationContext, Manifest.permission.RECORD_AUDIO)
       != PackageManager.PERMISSION_GRANTED
@@ -220,6 +234,103 @@ class TinyAsrRnModule(reactContext: ReactApplicationContext) :
       promise.resolve(results.firstOrNull() == PackageManager.PERMISSION_GRANTED)
       true
     }
+  }
+
+  // --- Files ----------------------------------------------------------------------------------
+
+  override fun transcribeFile(path: String, options: ReadableMap, promise: Promise) {
+    if (engineChanges.get() > 0) {
+      return promise.reject(E_NOT_INITIALIZED, "The model is still loading: wait for init() to finish before transcribeFile()")
+    }
+    if (!engine.isInitialized) return promise.reject(E_NOT_INITIALIZED, "Call init() before transcribeFile()")
+    if (transcriber != null) return promise.reject(E_ALREADY_RECORDING, "Stop recording before transcribing a file")
+    if (fileJob != null) return promise.reject(E_BUSY, "Another file is being transcribed")
+    val language = languageOption(options)
+    val candidates = languagesOption(options)
+    languageProblem(listOfNotNull(language?.takeIf { it != "auto" }) + candidates.orEmpty())?.let { return promise.reject(E_MODEL, it) }
+
+    val job = FileTranscriber(
+      reactApplicationContext, engine, path,
+      language?.let { engine.modelCode(it) }, candidates?.map { engine.modelCode(it) },
+      options.string("prompt")?.takeIf { it.isNotBlank() }, fileListener,
+    )
+    fileJob = job
+    val work = Runnable {
+      val outcome = runCatching { job.run() }
+      fileJob = null // before the promise settles: the app may start the next thing at once
+      outcome.fold(
+        { result ->
+          promise.resolve(Arguments.createMap().apply {
+            putString("text", result.text)
+            putArray("segments", Arguments.createArray().apply { result.segments.forEach { pushMap(segmentMap(it)) } })
+            putString("language", result.language)
+            putDouble("audioMs", result.audioMs.toDouble())
+            putDouble("elapsedMs", result.elapsedMs.toDouble())
+          })
+        },
+        { e ->
+          when (e) {
+            is FileCancelledException -> promise.reject(E_CANCELLED, "File transcription cancelled", e)
+            is FileInputException -> promise.reject(E_FILE, e.message ?: "Could not read the file", e)
+            else -> {
+              Log.e(LOG_TAG, "File transcription failed", e)
+              promise.reject(E_MODEL, e.message ?: "File transcription failed", e)
+            }
+          }
+        },
+      )
+    }
+    // After a stopRecording() that is still finishing, as changeEngine() does
+    val finishing = stopping?.takeIf { it.isAlive }
+    val queued = runCatching {
+      if (finishing == null) {
+        worker.execute(work)
+      } else {
+        Thread {
+          finishing.join()
+          runCatching { worker.execute(work) }.onFailure { // the module may be gone by now
+            fileJob = null
+            promise.reject(E_MODEL, "The module is shutting down")
+          }
+        }.start()
+      }
+    }
+    if (queued.isFailure) {
+      fileJob = null
+      promise.reject(E_MODEL, "The module is shutting down")
+    }
+  }
+
+  // Not on the worker: the file it cancels is running there
+  override fun cancelTranscribeFile(promise: Promise) {
+    val job = fileJob
+    job?.cancel()
+    promise.resolve(job != null)
+  }
+
+  private val fileListener = object : FileTranscriber.Listener {
+    override fun onProgress(progress: Double, positionMs: Long, segment: FileSegment?) {
+      emit(EVENT_FILE_PROGRESS, Arguments.createMap().apply {
+        putDouble("progress", progress)
+        putDouble("positionMs", positionMs.toDouble())
+        if (segment != null) putMap("segment", segmentMap(segment))
+      })
+    }
+  }
+
+  private fun segmentMap(segment: FileSegment) = Arguments.createMap().apply {
+    putString("text", segment.text)
+    putDouble("startMs", segment.startMs.toDouble())
+    putDouble("endMs", segment.endMs.toDouble())
+    putArray("words", Arguments.createArray().apply {
+      segment.words.forEach { word ->
+        pushMap(Arguments.createMap().apply {
+          putString("text", word.text)
+          putDouble("startMs", word.startMs.toDouble())
+          putDouble("endMs", word.endMs.toDouble())
+        })
+      }
+    })
   }
 
   // Required by NativeEventEmitter
@@ -319,6 +430,7 @@ class TinyAsrRnModule(reactContext: ReactApplicationContext) :
     transcriber?.let { runCatching { it.stop() } }
     transcriber = null
     if (usingService) RecordingService.stop(reactApplicationContext)
+    fileJob?.cancel()
     worker.execute { engine.release() }
     worker.shutdown()
     downloads.shutdown()
@@ -332,6 +444,7 @@ class TinyAsrRnModule(reactContext: ReactApplicationContext) :
     const val EVENT_ERROR = "TinyAsrRnError"
     const val EVENT_DOWNLOAD_PROGRESS = "TinyAsrRnDownloadProgress"
     const val EVENT_RECORDING_STATE = "TinyAsrRnRecordingState"
+    const val EVENT_FILE_PROGRESS = "TinyAsrRnFileProgress"
 
     const val E_NOT_INITIALIZED = "E_NOT_INITIALIZED"
     const val E_MODEL = "E_MODEL"
@@ -340,6 +453,10 @@ class TinyAsrRnModule(reactContext: ReactApplicationContext) :
     const val E_PERMISSION = "E_PERMISSION"
     const val E_ALREADY_RECORDING = "E_ALREADY_RECORDING"
     const val E_RECORDING = "E_RECORDING"
+    const val E_FILE = "E_FILE"
+    const val E_BUSY = "E_BUSY"
+
+    private const val FILE_RUNNING = "A file is being transcribed: wait for it, or call cancelTranscribeFile(),"
 
     private const val PERMISSION_REQUEST_CODE = 4502
   }

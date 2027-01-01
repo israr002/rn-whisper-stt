@@ -338,6 +338,94 @@ export type ModelInfo = {
 /** Used when no model is named */
 const DEFAULT_MODEL: ModelName = 'en-es';
 
+/** Tested on phones: preferred when several models have a language */
+const TESTED_MODELS: readonly ModelName[] = ['en-es', 'fr-de', 'ar', 'hi-ur'];
+
+/** In the files of the tested models, but not in their `languages` (see MODELS) */
+const EXTRA_LANGUAGES: Record<string, ModelName> = {
+  it: 'en-es',
+  pt: 'en-es',
+  mr: 'hi-ur',
+};
+
+/** `language` as `model` spells it, or undefined: "zh" is "zh-Hans", "no" is "no-Bokmål" */
+function codeIn(model: ModelName, language: string): string | undefined {
+  const wanted = language.trim().toLowerCase();
+  if (EXTRA_LANGUAGES[wanted] === model) return wanted;
+  const { languages } = MODELS[model];
+  return (
+    languages.find((l) => l.toLowerCase() === wanted) ??
+    languages.find((l) => l.toLowerCase().split('-')[0] === wanted)
+  );
+}
+
+/** The model that has all of `languages`, and their codes in it */
+function findModel(
+  languages: readonly string[]
+): { model: ModelName; languages: string[] } | undefined {
+  let best: { model: ModelName; languages: string[]; rank: number } | undefined;
+  for (const model of Object.keys(MODELS) as ModelName[]) {
+    const codes = languages.map((language) => codeIn(model, language));
+    if (codes.length === 0 || codes.includes(undefined)) continue;
+    // A tested model first, then the one with the fewest other languages
+    const rank = TESTED_MODELS.includes(model)
+      ? 0
+      : MODELS[model].languages.length;
+    if (!best || rank < best.rank) {
+      best = { model, languages: codes as string[], rank };
+    }
+  }
+  return best;
+}
+
+/**
+ * The model to use for a language: `modelForLanguage('hi')` is `'hi-ur'`. For several languages,
+ * the model that has them all: `modelForLanguage(['en', 'ru'])` is `'en-ru-uk'`. Where more than
+ * one model fits, it is one of the four tested on phones, or else the one with the fewest other
+ * languages. `undefined` if no model fits.
+ *
+ * The choice can change in a later version, for example when a better model for a language is
+ * published. Name the model yourself (`init({ model })`) to keep using the same one.
+ */
+export function modelForLanguage(
+  language: string | readonly string[]
+): ModelName | undefined {
+  return findModel(typeof language === 'string' ? [language] : language)?.model;
+}
+
+function languageModel(languages: readonly string[]) {
+  const found = findModel(languages);
+  if (found) return found;
+  if (languages.length === 1) {
+    throw codedError(
+      'E_MODEL',
+      `No model has the language '${languages[0]}'. See MODELS for the languages of each model.`
+    );
+  }
+  const where = languages.map((language) => {
+    const models = (Object.keys(MODELS) as ModelName[]).filter((model) =>
+      codeIn(model, language)
+    );
+    return `'${language}' is in ${models.length ? models.join(', ') : 'no model'}`;
+  });
+  throw codedError(
+    'E_MODEL',
+    `No single model has ${languages.map((l) => `'${l}'`).join(' and ')}: ${where.join('; ')}.`
+  );
+}
+
+/** What downloadModel() and init() take to choose a model by language */
+type LanguageChoice = { language?: string; languages?: readonly string[] };
+
+/** The languages a choice names: the fixed one first. Empty when it names none */
+function chosenLanguages(choice: LanguageChoice): string[] {
+  const fixed =
+    choice.language && choice.language.trim().toLowerCase() !== 'auto'
+      ? [choice.language]
+      : [];
+  return [...fixed, ...(choice.languages ?? [])];
+}
+
 export type RecordingOptions = {
   /** Silero VAD probability that starts speech. Default 0.45 */
   speechThreshold?: number;
@@ -401,6 +489,52 @@ export type TranscriptEvent = {
   language: string;
 };
 
+export type FileOptions = {
+  /** As for a recording, but "auto" is detected once, from the first 30 s, for the whole file. */
+  language?: string;
+  /** With `language: "auto"`: the languages to choose from. Default: the model's `languages`. */
+  languages?: readonly string[];
+  /** Names and terms you expect, separated by commas: see RecordingOptions.prompt. */
+  prompt?: string;
+};
+
+/** A word and when it is spoken in the file. */
+export type FileWord = {
+  text: string;
+  startMs: number;
+  endMs: number;
+};
+
+/** A sentence, or a part of a long one, and where it is in the file. */
+export type FileSegment = {
+  text: string;
+  startMs: number;
+  endMs: number;
+  /** Its words, with punctuation attached. In languages written without spaces, often one character each */
+  words: FileWord[];
+};
+
+export type FileProgressEvent = {
+  /** 0..1 of the file's audio, or -1 when the file doesn't say how long it is */
+  progress: number;
+  /** How much of the audio has been read */
+  positionMs: number;
+  /** Text that is new since the last event, if any */
+  segment?: FileSegment;
+};
+
+export type FileResult = {
+  /** The segments' text, joined with spaces */
+  text: string;
+  segments: FileSegment[];
+  /** Code of the language it was transcribed as (detected with "auto") */
+  language: string;
+  /** Length of the audio */
+  audioMs: number;
+  /** Time it took, decoding included */
+  elapsedMs: number;
+};
+
 export type DownloadProgressEvent = {
   fileName: string;
   bytesWritten: number;
@@ -417,7 +551,9 @@ export type TinyAsrErrorCode =
   | 'E_CANCELLED'
   | 'E_PERMISSION'
   | 'E_ALREADY_RECORDING'
-  | 'E_RECORDING';
+  | 'E_RECORDING'
+  | 'E_FILE'
+  | 'E_BUSY';
 
 export type ErrorEvent = { code: TinyAsrErrorCode; message: string };
 
@@ -433,6 +569,7 @@ const EVENTS = {
   error: 'TinyAsrRnError',
   downloadProgress: 'TinyAsrRnDownloadProgress',
   recordingState: 'TinyAsrRnRecordingState',
+  fileProgress: 'TinyAsrRnFileProgress',
 } as const;
 
 function native(): Spec {
@@ -457,7 +594,7 @@ function events(): NativeEventEmitter {
 }
 
 /** Path of a downloaded model, or null if it hasn't been downloaded yet. */
-export function getModelPath(
+export async function getModelPath(
   model: ModelName = DEFAULT_MODEL
 ): Promise<string | null> {
   return native().getModelPath(MODELS[model].fileName);
@@ -465,17 +602,26 @@ export function getModelPath(
 
 /**
  * Downloads a model once and caches it in app storage (no-op if already present).
- * Resolves with the model's absolute path.
+ * Resolves with the model's absolute path. Pass a model's name, `{ language: 'hi' }` for the
+ * model of a language, or `{ languages: ['en', 'ru'] }` for the model that has them all (see
+ * modelForLanguage).
  *
  * If the connection drops, it retries and continues from the bytes already downloaded; it gives
  * up after about 30 s without progress (E_DOWNLOAD). The partial file is kept, so calling it
  * again continues where it stopped. Calling it again while it's running joins that download.
  */
 export async function downloadModel(
-  model: ModelName = DEFAULT_MODEL,
+  model: ModelName | LanguageChoice = DEFAULT_MODEL,
   onProgress?: (event: DownloadProgressEvent) => void
 ): Promise<string> {
-  const { fileName, url, sha256 } = MODELS[model];
+  let name: ModelName;
+  if (typeof model === 'string') {
+    name = model;
+  } else {
+    const wanted = chosenLanguages(model);
+    name = wanted.length ? languageModel(wanted).model : DEFAULT_MODEL;
+  }
+  const { fileName, url, sha256 } = MODELS[name];
   const existing = await native().getModelPath(fileName);
   if (existing) return existing;
 
@@ -495,7 +641,7 @@ export async function downloadModel(
 }
 
 /** Deletes a downloaded model, and cancels and discards a download of it in progress. */
-export function deleteModel(model: ModelName): Promise<void> {
+export async function deleteModel(model: ModelName): Promise<void> {
   return native().deleteModel(MODELS[model].fileName);
 }
 
@@ -503,21 +649,54 @@ export function deleteModel(model: ModelName): Promise<void> {
  * Cancels a running `downloadModel()` of this model: that promise rejects with `E_CANCELLED`, and
  * the partial download is discarded. Resolves with whether a download was running.
  */
-export function cancelDownload(model: ModelName): Promise<boolean> {
+export async function cancelDownload(model: ModelName): Promise<boolean> {
   return native().cancelDownload(MODELS[model].fileName);
 }
 
 /**
- * Loads a model. Pass `model` to use a downloaded registry model, or `modelPath` for your own
- * unpacked TinyASR (.tzf) file (e.g. bundled with the app and copied to storage).
+ * Loads a model. Pass one of:
+ * - `language`: the model of a language (see modelForLanguage), e.g. `init({ language: 'hi' })`
+ * - `languages`: the model that has them all, e.g. `init({ languages: ['en', 'ru'] })`
+ * - `model`: a downloaded registry model by name
+ * - `modelPath`: your own unpacked TinyASR (.tzf) file (e.g. bundled with the app)
+ *
+ * `language` and `languages` are also what recordings and files use unless they say otherwise:
+ * after `init({ language: 'es' })`, `startRecording()` transcribes Spanish, and after
+ * `init({ languages: ['en', 'ru'] })` it detects English or Russian for each sentence. They can
+ * be combined with `model`, which must have them.
  */
 export async function init(
-  options: { model?: ModelName; modelPath?: string } = {}
+  options: {
+    model?: ModelName;
+    language?: string;
+    languages?: readonly string[];
+    modelPath?: string;
+  } = {}
 ): Promise<void> {
   loading++;
   try {
     let path = options.modelPath;
-    const model = path ? undefined : (options.model ?? DEFAULT_MODEL);
+    const wanted = chosenLanguages(options);
+    let model: ModelName | undefined;
+    let codes = wanted;
+    if (path) {
+      // A custom file: its languages aren't known here
+    } else if (options.model) {
+      model = options.model;
+      const has = wanted.map((language) => codeIn(options.model!, language));
+      const missing = wanted.filter((_, i) => !has[i]);
+      if (missing.length) {
+        throw codedError(
+          'E_MODEL',
+          `Model '${model}' doesn't have ${missing.map((l) => `'${l}'`).join(', ')}. It has: ${MODELS[model].languages.join(', ')}.`
+        );
+      }
+      codes = has as string[];
+    } else if (wanted.length) {
+      ({ model, languages: codes } = languageModel(wanted));
+    } else {
+      model = DEFAULT_MODEL;
+    }
     if (model) {
       path = (await native().getModelPath(MODELS[model].fileName)) ?? undefined;
       if (!path) {
@@ -529,6 +708,17 @@ export async function init(
     }
     await native().loadModel(path!);
     loadedModel = model;
+    const fixed =
+      options.language && options.language.trim().toLowerCase() !== 'auto';
+    if (fixed) {
+      defaults = { language: codes[0] };
+    } else if (codes.length) {
+      defaults = { language: 'auto', languages: codes };
+    } else if (options.language) {
+      defaults = { language: 'auto' }; // "auto" alone: among the model's languages
+    } else {
+      defaults = {};
+    }
   } finally {
     loading--;
   }
@@ -544,12 +734,47 @@ function codedError(code: TinyAsrErrorCode, message: string) {
 /** Registry model loaded by the last init() (undefined for a custom modelPath) */
 let loadedModel: ModelName | undefined;
 
+/** `language` and `languages` of the last init(), as the model spells them */
+let defaults: { language?: string; languages?: string[] } = {};
+
+/**
+ * The language options a recording or file runs with: its own, or else init()'s, or else the
+ * model's first language. Short codes become the model's ("zh" to "zh-Hans").
+ */
+function withLanguage<T extends LanguageChoice>(options: T): T {
+  let { language, languages } = options;
+  if (!language && !languages) {
+    ({ language, languages } = defaults);
+    // Native code would take the file's first language, which is English in `uz`
+    if (!language && loadedModel) language = MODELS[loadedModel].languages[0];
+  }
+  if (loadedModel) {
+    const model = loadedModel;
+    if (language === 'auto' && !languages) {
+      // The file may have more: languages that aren't tested, or other spellings of these
+      languages = MODELS[model].languages;
+    }
+    if (language && language !== 'auto') {
+      language = codeIn(model, language) ?? language;
+    }
+    languages = languages?.map((code) => codeIn(model, code) ?? code);
+  }
+  if (language === options.language && languages === options.languages) {
+    return options;
+  }
+  return {
+    ...options,
+    ...(language !== undefined ? { language } : {}),
+    ...(languages !== undefined ? { languages } : {}),
+  };
+}
+
 export function isInitialized(): boolean {
   return NativeTinyAsrRn?.isInitialized() ?? false;
 }
 
 /** Frees the model. Call init() again before recording. */
-export function release(): Promise<void> {
+export async function release(): Promise<void> {
   return native().releaseModel();
 }
 
@@ -566,21 +791,62 @@ export async function startRecording(
       'The model is still loading: wait for init() to finish before startRecording()'
     );
   }
-  if (options.language === 'auto' && !options.languages && loadedModel) {
-    // The file may have more: languages that aren't tested, or other spellings of these
-    options = { ...options, languages: MODELS[loadedModel].languages };
-  } else if (!options.language && !options.languages && loadedModel) {
-    // Native code would take the file's first language, which is English in `uz`
-    options = { ...options, language: MODELS[loadedModel].languages[0] };
-  }
+  options = withLanguage(options);
   // Codegen's type has a mutable array
   return native().startRecording(
     options as Parameters<Spec['startRecording']>[0]
   );
 }
 
+/**
+ * Transcribes an audio file without playing it: the file is decoded and recognized as fast as the
+ * phone can, a few seconds at a time, so its length costs no memory. Resolves when it is done.
+ *
+ * `path`: an absolute path or file:// URL (on Android also a content:// URI), or a path relative
+ * to Documents on iOS and to the app's external files dir on Android. Formats are the ones the
+ * platform decodes: WAV, M4A (AAC) and MP3 on both, of any sample rate, mono or stereo.
+ *
+ * One file at a time, and not while recording: it rejects with `E_ALREADY_RECORDING` during a
+ * recording and `E_BUSY` during another file, and `startRecording()`, `init()` and `release()`
+ * reject with `E_BUSY` until it ends. `E_FILE`: the file is missing or isn't audio the platform
+ * can decode. Keep the app in the foreground while it runs.
+ */
+export async function transcribeFile(
+  path: string,
+  options: FileOptions = {},
+  onProgress?: (event: FileProgressEvent) => void
+): Promise<FileResult> {
+  if (loading > 0) {
+    throw codedError(
+      'E_NOT_INITIALIZED',
+      'The model is still loading: wait for init() to finish before transcribeFile()'
+    );
+  }
+  options = withLanguage(options);
+  const sub = onProgress
+    ? events().addListener(EVENTS.fileProgress, onProgress)
+    : undefined;
+  try {
+    // Codegen's type has a mutable array
+    return await native().transcribeFile(
+      path,
+      options as Parameters<Spec['transcribeFile']>[1]
+    );
+  } finally {
+    sub?.remove();
+  }
+}
+
+/**
+ * Cancels the running `transcribeFile()`: that promise rejects with `E_CANCELLED` once the piece
+ * being recognized is done. Resolves with whether a file was being transcribed.
+ */
+export async function cancelTranscribeFile(): Promise<boolean> {
+  return native().cancelTranscribeFile();
+}
+
 /** Stops recording; resolves with the full transcript once the last utterance is done. */
-export function stopRecording(): Promise<string> {
+export async function stopRecording(): Promise<string> {
   return native().stopRecording();
 }
 
@@ -588,7 +854,7 @@ export function stopRecording(): Promise<string> {
  * Asks for microphone access if it hasn't been decided yet; resolves with whether it's granted.
  * Android 13+ apps should also request POST_NOTIFICATIONS so the recording notification shows.
  */
-export function requestMicrophonePermission(): Promise<boolean> {
+export async function requestMicrophonePermission(): Promise<boolean> {
   return native().requestMicrophonePermission();
 }
 
