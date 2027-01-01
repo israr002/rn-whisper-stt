@@ -10,11 +10,14 @@ import {
   addErrorListener,
   addRecordingStateListener,
   addTranscriptListener,
+  cancelTranscribeFile,
   downloadModel,
   init,
+  release,
   requestMicrophonePermission,
   startRecording,
   stopRecording,
+  transcribeFile,
   type ModelName,
 } from 'tinyasr.rn';
 
@@ -31,7 +34,64 @@ export type BenchParams = {
   prompt?: string;
   /** "1": run with the microphone foreground service, as a real background session does */
   fgs?: string;
+  /** "1": transcribeFile() (any audio format, as fast as the phone can) instead of real time */
+  fast?: string;
+  /** With fast: call cancelTranscribeFile() after this many ms */
+  cancelMs?: number;
+  /** Download and load the model of this language (init({ language })) instead of `model` */
+  initLanguage?: string;
+  /** The same for several, comma-separated: init({ languages }) */
+  initLanguages?: string;
+  /** "rules": what transcribeFile() refuses, and what is refused while it runs */
+  scenario?: string;
 };
+
+/** The error code a call rejects with, or what it resolved with */
+async function outcome(call: () => Promise<unknown>) {
+  try {
+    const value = await call();
+    return typeof value === 'object' ? 'ok' : `ok: ${value}`;
+  } catch (e: any) {
+    return `${e?.code}: ${e?.message}`;
+  }
+}
+
+/** Needs nothere.wav missing, and bad.m4a, long30.m4a, session.wav and s44.wav in the files dir */
+async function rules() {
+  const missing = await outcome(() => transcribeFile('nothere.wav'));
+  const notAudio = await outcome(() => transcribeFile('bad.m4a'));
+
+  const first = outcome(() => transcribeFile('long30.m4a'));
+  await new Promise<void>((r) => setTimeout(r, 1500));
+  const secondFile = await outcome(() => transcribeFile('s44.wav'));
+  const recordDuringFile = await outcome(() =>
+    startRecording({ audioFile: 'session.wav', foregroundService: false })
+  );
+  const initDuringFile = await outcome(() => init());
+  const releaseDuringFile = await outcome(() => release());
+  const cancel = await outcome(cancelTranscribeFile);
+  const cancelled = await first;
+  const cancelAgain = await outcome(cancelTranscribeFile);
+
+  await startRecording({ audioFile: 'session.wav', foregroundService: false });
+  const fileDuringRecording = await outcome(() => transcribeFile('s44.wav'));
+  await stopRecording();
+
+  const after = await transcribeFile('s44.wav');
+  return {
+    missing,
+    notAudio,
+    secondFile,
+    recordDuringFile,
+    initDuringFile,
+    releaseDuringFile,
+    cancel,
+    cancelled,
+    cancelAgain,
+    fileDuringRecording,
+    after: after.text,
+  };
+}
 
 /** iOS: NSUserDefaults `benchResult`. Android: logcat lines "BENCH_RESULT <i>/<n> <chunk>" */
 function report(result: object) {
@@ -55,6 +115,9 @@ function report(result: object) {
  * (Android). Started from index.js: iOS launch arguments
  * `-bench 1 -benchFile session.wav -benchSeconds 192 [-benchModel fr-de] [-benchLanguages fr,de]`,
  * or on Android the deep link tinyasrbench://run?file=session.wav&seconds=192[&model=fr-de&languages=fr,de]
+ *
+ * With `-benchFast 1` / `&fast=1` the file (WAV, M4A, MP3, ...) goes through transcribeFile()
+ * instead, and `-benchCancelMs 3000` / `&cancelMs=3000` cancels it after that long.
  */
 export default function Bench(params: BenchParams) {
   const [status, setStatus] = useState('Starting benchmark…');
@@ -69,13 +132,63 @@ export default function Bench(params: BenchParams) {
         : undefined;
       try {
         const isPath = model.startsWith('/');
-        if (!isPath) {
+        const initLanguages = params.initLanguages?.split(',').filter(Boolean);
+        if (initLanguages) {
+          setStatus(`Downloading the model for ${initLanguages.join(', ')}…`);
+          await downloadModel({ languages: initLanguages });
+        } else if (params.initLanguage) {
+          setStatus(`Downloading the model for ${params.initLanguage}…`);
+          await downloadModel({ language: params.initLanguage });
+        } else if (!isPath) {
           setStatus(`Downloading ${model}…`);
           await downloadModel(model);
         }
         const loadStart = Date.now();
-        await init(isPath ? { modelPath: model } : { model });
+        if (initLanguages) {
+          await init({ languages: initLanguages });
+        } else if (params.initLanguage) {
+          await init({ language: params.initLanguage });
+        } else {
+          await init(isPath ? { modelPath: model } : { model });
+        }
         const loadMs = Date.now() - loadStart;
+
+        if (params.scenario === 'rules') {
+          setStatus('Checking the rules…');
+          report({ lib: 'tinyasr.rn', model, rules: await rules() });
+          setStatus('Done');
+          return;
+        }
+
+        if (params.fast === '1') {
+          let progressEvents = 0;
+          setStatus(`Transcribing ${file}…`);
+          if (params.cancelMs)
+            setTimeout(cancelTranscribeFile, params.cancelMs);
+          const result = await transcribeFile(
+            file,
+            {
+              ...(languages ? { language: 'auto', languages } : {}),
+              ...(params.language ? { language: params.language } : {}),
+              prompt: params.prompt,
+            },
+            (e) => {
+              progressEvents += 1;
+              setStatus(`${file}: ${Math.round(e.progress * 100)}%`);
+            }
+          );
+          report({
+            lib: 'tinyasr.rn',
+            model,
+            loadMs,
+            progressEvents,
+            ...result,
+          });
+          setStatus(
+            `Done: ${result.segments.length} segments, ${result.audioMs} ms of audio in ${result.elapsedMs} ms`
+          );
+          return;
+        }
 
         const finals: object[] = [];
         let partials = 0;

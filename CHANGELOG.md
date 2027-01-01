@@ -1,10 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - 34 more TinyASR models can be downloaded by name, such as `en-ru-uk`, `zh`, `ja`, `ko`, `tr-az` and `pl-cs-sk`: over 60 more languages. The README lists them with their results on test sentences.
+- `transcribeFile(path, options?, onProgress?)`: transcribes an audio file (WAV, M4A, MP3 and what else the platform decodes) without playing it, with a start and end time for each sentence and each word. `cancelTranscribeFile()` stops it.
+- New error codes `E_FILE` (the file can't be read as audio) and `E_BUSY` (a file is being transcribed).
+- `init({ language: 'hi' })` and `downloadModel({ language: 'hi' })` pick the model for a language, and `{ languages: ['en', 'ru'] }` the model that has several. What `init()` is given becomes the default for recordings and files. `modelForLanguage()` returns the model's name.
+- Short language codes are accepted everywhere: `'zh'` for `zh-Hans`, `'no'` for `no-Bokmål`.
+- `init({ model, language })` rejects with `E_MODEL` when the model doesn't have the language, instead of failing later at `startRecording()`.
 - Transcript events report a language code as the model spells it (`zh-Hans`, not `zh-hans`).
 - `startRecording()` without a language uses the first language `MODELS` lists for the model. Nothing changes for the four models of 0.1.0.
+- Fixed on Android: `startRecording()` called the moment `init()` resolved was, rarely, rejected with "The model is still loading".
+- Fixed: without the native module, `getModelPath()`, `deleteModel()`, `cancelDownload()`, `release()`, `stopRecording()` and `requestMicrophonePermission()` threw `E_UNSUPPORTED` directly. They now reject with it, like the other calls, so `.catch()` handles it.
+- Example app: a "Transcribe an audio file" button that opens the phone's file chooser.
 
 ## 0.1.1
 

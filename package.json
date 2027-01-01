@@ -1,7 +1,7 @@
 {
   "name": "tinyasr.rn",
-  "version": "0.1.1",
-  "description": "TinyASR for React Native: live, offline speech-to-text on iOS and Android that keeps going with the screen locked",
+  "version": "0.2.0",
+  "description": "TinyASR for React Native: live, offline speech-to-text on iOS and Android in over 70 languages, from the microphone or an audio file, that keeps going with the screen locked",
   "main": "./lib/module/index.js",
   "types": "./lib/typescript/src/index.d.ts",
   "exports": {

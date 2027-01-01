@@ -16,6 +16,11 @@ function iosBenchParams() {
     languages: Settings.get('benchLanguages'),
     language: Settings.get('benchLanguage'),
     prompt: Settings.get('prompt'),
+    fast: Settings.get('benchFast') ? '1' : undefined,
+    cancelMs: Number(Settings.get('benchCancelMs')) || undefined,
+    initLanguage: Settings.get('benchInitLanguage'),
+    initLanguages: Settings.get('benchInitLanguages'),
+    scenario: Settings.get('benchScenario'),
   };
 }
 
@@ -47,6 +52,11 @@ function Root() {
           language: q.language,
           prompt: q.prompt,
           fgs: q.fgs,
+          fast: q.fast,
+          cancelMs: Number(q.cancelMs) || undefined,
+          initLanguage: q.initLanguage,
+          initLanguages: q.initLanguages,
+          scenario: q.scenario,
         });
       }
       setChecked(true);

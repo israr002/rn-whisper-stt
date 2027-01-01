@@ -7,6 +7,12 @@ import java.io.File
 
 data class LanguageGuess(val language: String, val probability: Float)
 
+/** A piece of a recording's text (a sentence, or part of a long one) and where it is in the recording. */
+data class FileSegment(val text: String, val startMs: Long, val endMs: Long, val words: List<FileWord> = emptyList())
+
+/** A word of a [FileSegment] and when it is spoken. */
+data class FileWord(val text: String, val startMs: Long, val endMs: Long)
+
 /**
  * Turns one utterance into text with TinyASR (Apache-2.0, https://github.com/dkaraush/tinyasr), and
  * tells its language with tinylid, which is part of it.
@@ -80,13 +86,7 @@ class TinyAsrEngine(private val context: Context) {
      */
     fun detectLanguage(samples: FloatArray, candidates: List<String>): LanguageGuess? {
         val t0 = SystemClock.elapsedRealtime()
-        if (detector == 0L) {
-            detector = nativeLoadDetector(context.assets.open("tinylid.bin").use { it.readBytes() }, CpuCores.threadsForNow())
-            if (detector == 0L) {
-                Log.e(TIMING_TAG, "Could not load the language detection model")
-                return null
-            }
-        }
+        if (!loadDetector()) return null
         val probability = FloatArray(1)
         val code = nativeDetect(detector, samples, candidates.joinToString(","), probability)
         Log.i(TIMING_TAG, "language=$code p=${"%.2f".format(probability[0])} audio=${samples.size / 16}ms " +
@@ -112,6 +112,61 @@ class TinyAsrEngine(private val context: Context) {
         return text
     }
 
+    private fun loadDetector(): Boolean {
+        if (detector == 0L) {
+            detector = nativeLoadDetector(context.assets.open("tinylid.bin").use { it.readBytes() }, CpuCores.threadsForNow())
+            if (detector == 0L) Log.e(TIMING_TAG, "Could not load the language detection model")
+        }
+        return detector != 0L
+    }
+
+    // --- A whole recording, fed as it is decoded (see FileTranscriber). One at a time. ---
+
+    /** A recording to feed; end it with [fileClose]. */
+    fun fileOpen(): Long = nativeFileNew()
+
+    /**
+     * Decoded audio: [length] bytes of interleaved PCM, [encoding] an AudioFormat.ENCODING_PCM_* value.
+     * Returns how many 16 kHz samples now wait for [fileRun]. Throws for audio it can't read.
+     */
+    fun fileFeed(file: Long, bytes: ByteArray, length: Int, sampleRate: Int, channels: Int, encoding: Int): Int =
+        nativeFileFeed(file, bytes, length, sampleRate, channels, encoding)
+
+    /** Which of [candidates] is spoken in the audio fed so far: call before [fileStart]. */
+    fun fileDetectLanguage(file: Long, candidates: List<String>): LanguageGuess? {
+        if (!loadDetector()) return null
+        val t0 = SystemClock.elapsedRealtime()
+        val probability = FloatArray(1)
+        val code = nativeFileDetect(file, detector, candidates.joinToString(","), probability)
+        Log.i(TIMING_TAG, "file language=$code p=${"%.2f".format(probability[0])} total=${SystemClock.elapsedRealtime() - t0}ms")
+        return code?.let { LanguageGuess(it, probability[0]) }
+    }
+
+    /** [language]: one code of the model. [hint]: names and terms to prefer. Throws if TinyASR refuses. */
+    fun fileStart(file: Long, language: String, hint: String?) {
+        check(ptr != 0L) { "No model loaded" } // the native code doesn't check
+        nativeFileStart(file, ptr, CpuCores.threadsForNow(), language, hint.orEmpty().toByteArray())
+    }
+
+    /**
+     * Transcribes the audio fed since the last call; with [finish], to the end of the recording.
+     * Returns the pieces of text that are now complete.
+     */
+    fun fileRun(file: Long, finish: Boolean): List<FileSegment> {
+        val lines = nativeFileRun(file, finish) ?: return emptyList()
+        return String(lines, Charsets.UTF_8).lineSequence().filter { it.isNotEmpty() }.map {
+            // startMs, endMs, text, then the same three for each word
+            val fields = it.split('\t')
+            val words = (3 until fields.size - 2 step 3).map { i -> FileWord(fields[i + 2], fields[i].toLong(), fields[i + 1].toLong()) }
+            FileSegment(fields[2], fields[0].toLong(), fields[1].toLong(), words)
+        }.toList()
+    }
+
+    /** 16 kHz samples transcribed or waiting inside TinyASR. */
+    fun filePushed(file: Long): Long = nativeFilePushed(file)
+
+    fun fileClose(file: Long) = nativeFileFree(file)
+
     fun release() {
         if (ptr != 0L) nativeFree(ptr)
         ptr = 0L
@@ -128,6 +183,13 @@ class TinyAsrEngine(private val context: Context) {
     ): ByteArray
     private external fun nativeLoadDetector(model: ByteArray, threads: Int): Long
     private external fun nativeFreeDetector(ptr: Long)
+    private external fun nativeFileNew(): Long
+    private external fun nativeFileFree(file: Long)
+    private external fun nativeFileFeed(file: Long, bytes: ByteArray, length: Int, sampleRate: Int, channels: Int, encoding: Int): Int
+    private external fun nativeFileDetect(file: Long, detector: Long, candidates: String, probability: FloatArray): String?
+    private external fun nativeFileStart(file: Long, ptr: Long, threads: Int, language: String, hint: ByteArray)
+    private external fun nativeFileRun(file: Long, finish: Boolean): ByteArray?
+    private external fun nativeFilePushed(file: Long): Long
     private external fun nativeDetect(ptr: Long, samples: FloatArray, candidates: String, probability: FloatArray): String?
 
     companion object {

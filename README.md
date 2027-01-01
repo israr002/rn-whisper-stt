@@ -1,5 +1,9 @@
 # tinyasr.rn
 
+[![npm version](https://img.shields.io/npm/v/tinyasr.rn.svg)](https://www.npmjs.com/package/tinyasr.rn)
+[![CI](https://github.com/israr002/tinyasr.rn/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/israr002/tinyasr.rn/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 **TinyASR for React Native.** Continuous, offline speech-to-text that doesn't stop after a pause or a minute, even with the screen locked. Powered by [TinyASR](https://github.com/dkaraush/tinyasr), an open-source recognizer whose models Telegram publishes.
 
 - **Live transcription**: text appears while people speak and is finalized at each pause
@@ -7,6 +11,7 @@
 - **Small**: a 32 MB model download, and about 1 MB of native code per processor type plus 7 MB of bundled models
 - **Built for long sessions**: keeps transcribing with the app in the background or the screen locked, on Android and iOS, and resumes by itself after a phone call
 - **English, Spanish, French, German, Arabic, Hindi and Urdu**, with optional language detection for each sentence. Models for over 60 more languages can be downloaded too, measured on test sentences in [Performance](#performance)
+- **Recordings too**: transcribes an audio file (WAV, M4A, MP3) many times faster than it plays, with a time for every sentence and word
 - **iOS and Android**, React Native New Architecture (TurboModule)
 
 <p align="center">
@@ -15,7 +20,7 @@
   <sub>The example app on a vivo V2231 at real speed. Grey text is still being spoken; black text is final.</sub>
 </p>
 
-This is an independent project. It is not made by, or affiliated with, Telegram or the authors of TinyASR. It is also not related to whisper.rn or llama.rn.
+This is an independent project. It is not made by, or affiliated with, Telegram or the authors of TinyASR.
 
 ## How it works
 
@@ -113,52 +118,79 @@ Rebuild your app (`npx react-native run-android`). Minimum Android 7.0 (API 24).
 
 ## Usage
 
+### 1. Load a model (once)
+
+```tsx
+import { downloadModel, init } from 'tinyasr.rn';
+
+// Downloads the model for the language the first time (~32 MB, kept in app storage), then loads it
+await downloadModel({ language: 'en' }, (e) =>
+  console.log(`${Math.round(e.progress * 100)}%`)
+);
+await init({ language: 'en' });
+```
+
+For several languages in one conversation, pass `{ languages: ['en', 'es'] }` to both; see [Languages](#languages).
+
+### 2a. Live transcription from the microphone
+
 ```tsx
 import {
   addTranscriptListener,
-  downloadModel,
-  init,
   requestMicrophonePermission,
   startRecording,
   stopRecording,
 } from 'tinyasr.rn';
 
-// 1. Download the model once (~32 MB, cached in app storage) and load it
-await downloadModel('en-es', (e) => console.log(`${Math.round(e.progress * 100)}%`));
-await init({ model: 'en-es' });
-
-// 2. Listen for results
 const sub = addTranscriptListener(({ id, text, isFinal }) => {
   // A partial (isFinal: false) is replaced by the final with the same id
   console.log(id, isFinal ? 'final' : 'partial', text);
 });
 
-// 3. Record (asks for microphone access the first time, on iOS and Android)
+// Asks for microphone access the first time, on iOS and Android
 if (await requestMicrophonePermission()) {
   await startRecording();
 }
-// ...
+// ... keeps going through pauses, in the background and with the screen locked
 const fullTranscript = await stopRecording();
 sub.remove();
 ```
 
-See [`example/src/App.tsx`](example/src/App.tsx) for a complete app.
+### 2b. An audio file
+
+```tsx
+import { transcribeFile } from 'tinyasr.rn';
+
+// WAV, M4A, MP3 and more; runs many times faster than the recording plays
+const result = await transcribeFile('/path/to/meeting.m4a');
+console.log(result.text); // the whole transcript
+
+for (const { text, startMs, endMs, words } of result.segments) {
+  // One sentence with its place in the recording; `words` has a time for each word
+  console.log(startMs, endMs, text, words.length);
+}
+```
+
+More on files, with progress and cancelling, in [Transcribing a file](#transcribing-a-file). See [`example/src/App.tsx`](example/src/App.tsx) for a complete app that does both.
 
 ## API
 
 | Function | Description |
 |---|---|
-| `downloadModel(model?, onProgress?)` | Downloads a model once and resolves with its path. Does nothing if it's already downloaded. If the connection drops it retries and continues where it stopped; see [Models](#models). |
+| `downloadModel(model?, onProgress?)` | Downloads a model once and resolves with its path. `model` is a name, `{ language: 'hi' }` for the model of a language, or `{ languages: ['en', 'ru'] }` for the model that has them all. Does nothing if it's already downloaded. If the connection drops it retries and continues where it stopped; see [Models](#models). |
 | `cancelDownload(model)` | Cancels a running download: `downloadModel()` rejects with `E_CANCELLED`, and the partial file is deleted. |
 | `getModelPath(model?)` | Path of a downloaded model, or `null`. |
 | `deleteModel(model)` | Deletes a downloaded model (and cancels a download of it in progress). |
-| `init({ model?, modelPath? })` | Loads a registry model (default `en-es`) or your own `.tzf` file. |
+| `init({ model?, language?, languages?, modelPath? })` | Loads a registry model (default `en-es`), the model of one or several languages, or your own `.tzf` file. `language` and `languages` become the default for recordings and files. |
+| `modelForLanguage(language)` | The name of the model a language, or a list of languages, would use, or `undefined`. |
 | `isInitialized()` | Whether a model is loaded. |
 | `release()` | Frees the model. |
 | `requestMicrophonePermission()` | Asks for microphone access if not decided yet; resolves with whether it's granted. |
 | `startRecording(options?)` | Starts continuous transcription. Needs microphone permission. |
 | `stopRecording()` | Stops, waits for the last utterance and resolves with the full transcript. |
 | `isRecording()` | Whether a recording session is active. |
+| `transcribeFile(path, options?, onProgress?)` | Transcribes an audio file without playing it; resolves with `{ text, segments, language, audioMs, elapsedMs }`. See [Transcribing a file](#transcribing-a-file). |
+| `cancelTranscribeFile()` | Cancels the running `transcribeFile()`, which rejects with `E_CANCELLED`. Resolves with whether one was running. |
 | `addTranscriptListener(cb)` | `{ id, text, isFinal, audioMs, latencyMs, language }` per partial/final. |
 | `addErrorListener(cb)` | `{ code, message }` for errors during recording. |
 | `addRecordingStateListener(cb)` | `{ state: 'interrupted' \| 'resumed' }`: the system took the microphone (a phone call, Siri, an alarm, another app) and later gave it back. Recording pauses and then resumes by itself, so no restart is needed. Android 10+ and iOS. |
@@ -167,7 +199,7 @@ See [`example/src/App.tsx`](example/src/App.tsx) for a complete app.
 
 | Option | Default | Description |
 |---|---|---|
-| `language` | the model's first | Spoken language: a code of the loaded model (`"en"`, `"es"`, `"zh-Hans"`, ...), or `"auto"`. See [Languages](#languages). |
+| `language` | what `init()` was given, else the model's first | Spoken language: a code of the loaded model (`"en"`, `"es"`, `"zh-Hans"`, or short, `"zh"`), or `"auto"`. See [Languages](#languages). |
 | `languages` | the model's | With `"auto"`: the languages to choose from, e.g. `["en", "es"]`. |
 | `prompt` | none | Names and terms you expect, e.g. `"Israr Khan, Zerodha, Kubernetes"`. See below. |
 | `endSilenceMs` | `700` | Pause that ends an utterance. Lower gives faster finals but more fragmented sentences. |
@@ -179,7 +211,7 @@ See [`example/src/App.tsx`](example/src/App.tsx) for a complete app.
 | `maxUtteranceMs` | `20000` | Forced cut for very long monologues. |
 | `foregroundService` | `true` | Android: keep transcribing in the background / screen off. `false` if the app [leaves the service out](#recording-only-in-the-foreground). (iOS: see [Background recording](#background-recording).) |
 | `notificationTitle` / `notificationText` | `"Transcribing"` / `"Listening and transcribing on device"` | Android: text of the foreground-service notification. |
-| `audioFile` | none | Transcribe a 16 kHz mono 16-bit WAV file instead of the microphone. It is fed in real time, as if spoken, so a 1-minute file takes a minute: meant for tests and demos. A relative path is resolved in the app's Documents folder (iOS) or external files folder (Android); absolute paths and `file://` URLs also work. No microphone permission is needed. |
+| `audioFile` | none | Transcribe a 16 kHz mono 16-bit WAV file instead of the microphone. It is fed in real time, as if spoken, so a 1-minute file takes a minute: meant for tests and demos (for real files, see [Transcribing a file](#transcribing-a-file)). A relative path is resolved in the app's Documents folder (iOS) or external files folder (Android); absolute paths and `file://` URLs also work. No microphone permission is needed. |
 
 ### Names and terms (`prompt`)
 
@@ -193,7 +225,28 @@ On 200 English test sentences (FLEURS), each run with its own names plus five un
 
 ### Languages
 
-Each [model](#models) knows one group of languages. Pass the one that is spoken:
+The shortest way is to name the language and let the library pick the model:
+
+```ts
+await downloadModel({ language: 'hi' });
+await init({ language: 'hi' }); // loads `hi-ur`
+await startRecording(); // Hindi
+```
+
+For a conversation in more than one language, name them all. The library picks the model that has them, and detects the language of each sentence:
+
+```ts
+await downloadModel({ languages: ['en', 'ru'] });
+await init({ languages: ['en', 'ru'] }); // loads `en-ru-uk`
+await startRecording(); // English or Russian, detected for each sentence
+```
+
+- The languages have to be together in one [model](#models). If they aren't (English and Hindi, say), `init()` rejects with `E_MODEL` and says which model has which.
+- What `init()` was given is the default for every recording and file after it. One call can still say otherwise: `startRecording({ language: 'ru' })`.
+- Short codes work everywhere: `'zh'` for `zh-Hans`, `'no'` for `no-Bokmål`.
+- Where several models have a language, it picks one of the four tested on phones, or else the model with the fewest other languages: `modelForLanguage('en')` is `'en-es'`. A later version may choose differently, for example when a better model is published, and the app would then download that one. To stay on one model, name it.
+
+Naming the model is the other way. Each [model](#models) knows one group of languages, and you pass the one that is spoken:
 
 ```ts
 await downloadModel('fr-de');
@@ -209,9 +262,57 @@ With `"auto"`, each utterance is detected separately, so a conversation can swit
 - Some codes are longer than two letters, such as `zh-Hans` and `ku-Sorani`: the [Models](#models) tables list them.
 - **Hindi and Urdu sound almost the same**, and detection confuses them often (about 1 in 4 test sentences). Set `language: 'hi'` or `'ur'` if you can.
 
+### Transcribing a file
+
+`transcribeFile()` reads a recording and transcribes it as fast as the phone can, instead of at speaking speed. It needs a loaded model, but no microphone permission:
+
+```ts
+import { transcribeFile, cancelTranscribeFile } from 'tinyasr.rn';
+
+const { text, segments, language } = await transcribeFile(
+  '/path/to/meeting.m4a',
+  { language: 'en', prompt: 'Israr Khan, Zerodha' },
+  ({ progress, segment }) => {
+    // progress: 0..1; segment: { text, startMs, endMs, words } when a sentence is ready
+  }
+);
+```
+
+The file is decoded and recognized a few seconds at a time, so a long recording needs no more memory than a short one. Each segment is a sentence, or a part of a long one, with its start and end in the file, and `words`: each word as `{ text, startMs, endMs }`, for subtitles or for highlighting text as the audio plays.
+
+| | Android | iOS |
+|---|---|---|
+| Decoded by | `MediaExtractor` and `MediaCodec` | `AVAudioFile` |
+| Formats | WAV, M4A/MP4 (AAC), MP3, and what else the device's decoders read (OGG Vorbis, FLAC; Opus on Android 10+) | WAV, M4A (AAC, Apple Lossless), MP3, and Core Audio's other formats (AIFF, CAF, FLAC); not OGG |
+| `path` | Absolute path, `file://` URL, `content://` URI, or relative to the app's external files folder | Absolute path, `file://` URL, or relative to the app's Documents folder |
+
+Any sample rate and channel count: the audio is mixed to mono and resampled to 16 kHz. A video file works too: its audio track is read (tested with an MP4 on both platforms).
+
+Options are `language`, `languages` and `prompt`, as for a recording. The difference is `language: 'auto'`: the language is detected once, from the first 30 seconds, and used for the whole file.
+
+- **One at a time, and not while recording.** `transcribeFile()` rejects with `E_ALREADY_RECORDING` during a recording and with `E_BUSY` during another file. While a file runs, `startRecording()`, `init()` and `release()` reject with `E_BUSY`: wait for it or cancel it.
+- **Cancelling** takes effect after the sentence being recognized, and leaves the model loaded.
+- **Foreground only.** There is no background service for files yet, so keep the app on screen until it is done. When the app left the screen on a vivo phone, the system paused it, and the file carried on and finished once the app was opened again.
+- `progress` is `-1` when the file doesn't state its length.
+- A file that is missing, has no audio, or is in a format the platform can't decode rejects with `E_FILE`.
+
+Time taken, in the example app with the `en-es` model:
+
+| Recording | iPhone 13 Pro | vivo V2231 (2023) | Redmi Note 5 Pro (2018) |
+|---|---|---|---|
+| 3 minutes, WAV | 3 s | 8 s | 29 s |
+| 3 minutes, M4A | 3 s | 16 s | 34 s |
+| 30 minutes, M4A | 29 s | about 4 min | about 6 min |
+| 1 hour, M4A | 60 s | about 8.5 min | about 18 min |
+
+Compressed formats take longer than WAV on Android because the audio has to be decoded first. Memory use didn't grow with the length of the recording.
+
 ### Error codes
 
-`E_UNSUPPORTED`, `E_NOT_INITIALIZED`, `E_MODEL`, `E_DOWNLOAD`, `E_CANCELLED`, `E_PERMISSION`, `E_ALREADY_RECORDING`, `E_RECORDING`. Promises reject with these as `error.code`.
+`E_UNSUPPORTED`, `E_NOT_INITIALIZED`, `E_MODEL`, `E_DOWNLOAD`, `E_CANCELLED`, `E_PERMISSION`, `E_ALREADY_RECORDING`, `E_RECORDING`, `E_FILE`, `E_BUSY`. Promises reject with these as `error.code`.
+
+- `E_FILE`: `transcribeFile()` can't read the file as audio.
+- `E_BUSY`: a file is being transcribed, so recording and loading or releasing a model have to wait.
 
 ## Models
 

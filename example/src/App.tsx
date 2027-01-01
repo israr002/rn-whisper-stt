@@ -11,16 +11,19 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { errorCodes, pick, types } from '@react-native-documents/picker';
 import {
   addErrorListener,
   addTranscriptListener,
   cancelDownload,
+  cancelTranscribeFile,
   deleteModel,
   downloadModel,
   init,
   requestMicrophonePermission,
   startRecording,
   stopRecording,
+  transcribeFile,
 } from 'tinyasr.rn';
 // Pads for the status and navigation bars on both platforms: on Android 15+ apps draw edge to
 // edge, and React Native's own SafeAreaView only handles iOS
@@ -90,6 +93,7 @@ function App({
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [recording, setRecording] = useState(false);
+  const [fileRunning, setFileRunning] = useState(false);
   const [segments, setSegments] = useState<Segment[]>([]);
   // Test hook: `-modeIndex 4` (iOS) or modeIndex=4 (Android) starts in that mode
   const [modeIndex, setModeIndex] = useState(initialMode);
@@ -235,6 +239,62 @@ function App({
     }
   };
 
+  // A recording from the phone's files, transcribed much faster than it plays
+  const transcribePickedFile = async () => {
+    let uri: string;
+    let name: string;
+    try {
+      const [picked] = await pick({ type: [types.audio] });
+      uri = picked.uri;
+      name = picked.name ?? 'the file';
+    } catch (e: any) {
+      if (e.code !== errorCodes.OPERATION_CANCELED) {
+        setStatus(`Failed: ${e.message}`);
+      }
+      return;
+    }
+    session.current += 1;
+    const run = session.current;
+    // Segments are placed on the clock as if the file started playing now, so pauses in the
+    // file start new paragraphs as they do in a recording
+    const base = Date.now();
+    setFileRunning(true);
+    setStatus(`Transcribing ${name}…`);
+    try {
+      const result = await transcribeFile(
+        uri,
+        { language: mode.language, prompt },
+        ({ progress, segment }) => {
+          if (progress >= 0) {
+            setStatus(`Transcribing ${name}… ${Math.round(progress * 100)}%`);
+          }
+          if (segment) {
+            setSegments((prev) => [
+              ...prev,
+              {
+                key: `${run}-${segment.startMs}`,
+                session: run,
+                text: segment.text,
+                isFinal: true,
+                startAt: base + segment.startMs,
+                endAt: base + segment.endMs,
+              },
+            ]);
+          }
+        }
+      );
+      setStatus(
+        `${Math.round(result.audioMs / 1000)} s of audio in ${(result.elapsedMs / 1000).toFixed(1)} s`
+      );
+    } catch (e: any) {
+      setStatus(
+        e.code === 'E_CANCELLED' ? 'Cancelled' : `Failed: ${e.message}`
+      );
+    } finally {
+      setFileRunning(false);
+    }
+  };
+
   return (
     <SafeAreaView style={styles.mainContainer}>
       <StatusBar barStyle={'dark-content'} backgroundColor={'white'} />
@@ -242,9 +302,12 @@ function App({
         <View style={styles.recorderContainer}>
           <RecordingWaves recording={recording} />
           <TouchableOpacity
-            style={[styles.button, !ready && styles.buttonDisabled]}
+            style={[
+              styles.button,
+              (!ready || fileRunning) && styles.buttonDisabled,
+            ]}
             onPress={toggleRecording}
-            disabled={!ready}
+            disabled={!ready || fileRunning}
           >
             {recording ? (
               <View style={styles.stopIcon} />
@@ -263,13 +326,25 @@ function App({
             </TouchableOpacity>
           ) : null}
           <TouchableOpacity
-            disabled={recording}
+            disabled={recording || fileRunning}
             onPress={() => setModeIndex((i) => (i + 1) % MODES.length)}
           >
             <Text style={styles.mode}>
               Language: {mode.label} (tap to change)
             </Text>
           </TouchableOpacity>
+          {fileRunning ? (
+            <TouchableOpacity onPress={() => cancelTranscribeFile()}>
+              <Text style={styles.mode}>Cancel</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              disabled={!ready || recording}
+              onPress={transcribePickedFile}
+            >
+              <Text style={styles.mode}>Transcribe an audio file</Text>
+            </TouchableOpacity>
+          )}
         </View>
         {/* One running transcript: a new paragraph after a pause or a long stretch of speech */}
         <ScrollView

@@ -55,6 +55,33 @@ NS_ASSUME_NONNULL_BEGIN
                     hint:(nullable NSString *)hint
             retryIfEmpty:(BOOL)retryIfEmpty;
 
+/// A whole recording, fed as it is decoded (see TARFileTranscriber). One at a time:
+/// -beginFile..., -pushFileSamples:count: as often as needed, -finishFile, and always -endFile.
+
+/// Which of `candidates` is spoken at the start of a recording (16 kHz mono; its first 30 s are
+/// enough). Nil when it can't tell.
+- (nullable NSString *)detectLanguageOfRecording:(const float *)samples
+                                           count:(size_t)count
+                                      candidates:(NSArray<NSString *> *)candidates;
+
+/// `language`: one code of the model. `hint`: names and terms to prefer. NO with the reason in
+/// `error` if TinyASR refuses.
+- (BOOL)beginFileWithLanguage:(NSString *)language
+                         hint:(nullable NSString *)hint
+                        error:(NSString *_Nullable *_Nullable)error;
+
+/// More audio: 16 kHz mono PCM in [-1, 1]. Returns the pieces of text that are now complete, each
+/// @{@"text", @"startMs", @"endMs"}.
+- (NSArray<NSDictionary<NSString *, id> *> *)pushFileSamples:(const float *)samples count:(size_t)count;
+
+/// The end of the audio: the remaining pieces.
+- (NSArray<NSDictionary<NSString *, id> *> *)finishFile;
+
+/// 16 kHz samples given since -beginFile...
+@property (nonatomic, readonly) uint64_t fileSamples;
+
+- (void)endFile;
+
 - (void)unload;
 
 @end
