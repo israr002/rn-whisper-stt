@@ -14,7 +14,7 @@ class FileInputException(message: String, cause: Throwable? = null) : Exception(
 class FileCancelledException : Exception("File transcription cancelled")
 
 /**
- * Transcribes a recorded file faster than it was spoken: it is decoded a block at a time, brought to
+ * Transcribes a recorded file faster than it was spoken: it is decoded a block at a time on a thread of its own, brought to
  * 16 kHz mono and handed to TinyASR's file mode, which finds the speech and the sentences itself.
  * Neither the file nor its audio is ever held in memory as a whole.
  *
@@ -63,7 +63,7 @@ class FileTranscriber(
     fun run(): Result {
         val t0 = SystemClock.elapsedRealtime()
         val decoder = try {
-            AudioDecoder(context, path)
+            DecodeAhead(AudioDecoder(context, path))
         } catch (e: IOException) {
             throw FileInputException(e.message ?: "Could not open the file", e)
         }
@@ -106,8 +106,8 @@ class FileTranscriber(
             while (true) {
                 if (cancelled.get()) throw FileCancelledException()
                 val waiting = try {
-                    if (!decoder.read()) break
-                    engine.fileFeed(file, decoder.bytes, decoder.length, decoder.sampleRate, decoder.channels, decoder.encoding)
+                    val block = decoder.next() ?: break
+                    engine.fileFeed(file, block.bytes, block.bytes.size, block.sampleRate, block.channels, block.encoding)
                 } catch (e: Exception) {
                     throw FileInputException(e.message ?: "Could not decode the file", e)
                 }

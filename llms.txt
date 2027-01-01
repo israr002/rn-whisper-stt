@@ -1,0 +1,125 @@
+# tinyasr.rn
+
+> React Native library for on-device, offline speech-to-text on iOS and Android, in over 70 languages. It runs the open-source TinyASR recognizer on the phone. It transcribes live from the microphone, showing text while people speak and continuing with the app in the background or the screen locked, and it transcribes audio files many times faster than they play, with a time for every sentence and word.
+
+- npm: `tinyasr.rn` (`npm install tinyasr.rn`), version 0.2.0 or later for everything below
+- Source: https://github.com/israr002/tinyasr.rn
+- License: MIT. An independent project, not made by or affiliated with Telegram or the authors of TinyASR.
+- Requires the React Native New Architecture (the default since React Native 0.76). iOS 15.1+, Android 7.0+ (API 24).
+- Expo: works in a development build through its config plugin (`"plugins": ["tinyasr.rn"]`), not in Expo Go.
+
+## When to use it
+
+- Long, continuous transcription from the microphone: meetings, lectures, dictation, voice notes.
+- Recording must continue with the screen locked or the app in the background, and resume by itself after a phone call.
+- Transcribing recorded audio or video files (WAV, M4A, MP3 and more) on the phone, with sentence and word timestamps, for example for subtitles or voice messages.
+- Audio must stay on the device, or the app must work without internet (after one model download of 30 to 40 MB per model).
+- The same recognizer is wanted on every phone, instead of the system's built-in one, which varies by device.
+
+## When not to use it
+
+- Short voice commands where the phone's built-in recognizer is enough and no download is wanted: consider expo-speech-recognition.
+- Speaker labels (who said what): not provided.
+- Word timestamps for live microphone text: not provided (files have them).
+- Bluetooth microphones: the phone's own microphone is used.
+- One conversation in two languages that are not in the same model (for example English and Hindi): one model is loaded at a time.
+- Old Architecture apps and Expo Go.
+
+## Minimal example: live transcription
+
+```tsx
+import {
+  addTranscriptListener,
+  downloadModel,
+  init,
+  requestMicrophonePermission,
+  startRecording,
+  stopRecording,
+} from 'tinyasr.rn';
+
+// Once: download the model for the language (about 32 MB, kept in app storage), then load it
+await downloadModel({ language: 'en' }, (e) => console.log(e.progress)); // 0..1
+await init({ language: 'en' });
+
+const sub = addTranscriptListener(({ id, text, isFinal }) => {
+  // A partial (isFinal: false) is replaced by the final with the same id
+});
+
+if (await requestMicrophonePermission()) {
+  await startRecording(); // call while the app is in the foreground
+}
+// ... it keeps going through pauses, in the background and with the screen locked
+const fullTranscript = await stopRecording();
+sub.remove();
+```
+
+## Minimal example: an audio file
+
+```tsx
+import { downloadModel, init, transcribeFile } from 'tinyasr.rn';
+
+await downloadModel({ language: 'en' });
+await init({ language: 'en' });
+
+const result = await transcribeFile(
+  '/path/to/meeting.m4a', // absolute path or file:// URL; on Android also a content:// URI
+  {}, // optional: { language, languages, prompt }
+  ({ progress, segment }) => {} // optional: progress 0..1, and each sentence as it is ready
+);
+result.text; // the whole transcript
+result.segments; // [{ text, startMs, endMs, words: [{ text, startMs, endMs }] }]
+```
+
+No microphone permission is needed for files. `cancelTranscribeFile()` stops a running one.
+
+## Languages and models
+
+Name the language and the library picks the model:
+
+```ts
+await init({ language: 'hi' }); // Hindi
+await init({ languages: ['en', 'ru'] }); // both in one model; each sentence's language is detected
+```
+
+- Languages are codes such as `en`, `es`, `hi`, `zh`, `ja`, not locales such as `en-US`.
+- What `init()` is given is the default for every recording and file after it. One call can override it: `startRecording({ language: 'ru' })`.
+- `language: 'auto'` detects the language of each sentence among the loaded model's languages (for a file: once, for the whole file).
+- Several languages must be in the same model, or `init()` rejects with `E_MODEL` and says which model has which language.
+- `modelForLanguage('hi')` returns the model's name (`'hi-ur'`). A model can also be named directly: `downloadModel('hi-ur')`, `init({ model: 'hi-ur' })`.
+
+38 models, each 30 to 40 MB, downloaded only when `downloadModel()` is called:
+
+- Tested in depth on phones: `en-es` (English, Spanish; also Italian, Portuguese), `fr-de` (French, German), `ar` (Arabic), `hi-ur` (Hindi, Urdu; also Marathi)
+- Also available: Amharic, Belarusian, Bulgarian, Serbian, Croatian, Bosnian, Slovenian, Macedonian, Bengali, Greek, Persian, Khmer, Russian, Ukrainian, Gujarati, Punjabi, Sinhala, Odia, Assamese, Hebrew, Hungarian, Finnish, Estonian, Indonesian, Malay, Japanese, Georgian, Armenian, Kazakh, Kyrgyz, Korean, Kurdish (Kurmanji, Sorani), Lithuanian, Latvian, Mongolian, Burmese, Dutch, Swedish, Norwegian, Danish, Icelandic, Afrikaans, Polish, Czech, Slovak, Romanian, Albanian, Tamil, Telugu, Kannada, Malayalam, Tajik, Thai, Lao, Turkmen, Turkish, Azerbaijani, Tatar, Bashkir, Uzbek, Vietnamese, Cantonese, Chinese
+
+## API
+
+Functions: `downloadModel`, `cancelDownload`, `getModelPath`, `deleteModel`, `modelForLanguage`, `init`, `isInitialized`, `release`, `requestMicrophonePermission`, `startRecording`, `stopRecording`, `isRecording`, `transcribeFile`, `cancelTranscribeFile`, `addTranscriptListener`, `addErrorListener`, `addRecordingStateListener`.
+
+- Transcript event: `{ id, text, isFinal, audioMs, latencyMs, language }`.
+- Recording options: `language`, `languages`, `prompt` (names and terms to prefer, comma-separated), `endSilenceMs` (pause that ends a sentence, default 700), `livePartials`, `partialIntervalMs`, `speechThreshold`, `silenceThreshold`, `preRollMs`, `minUtteranceMs`, `maxUtteranceMs`, `foregroundService` (Android background recording, default true), `notificationTitle`, `notificationText`.
+- Errors reject with `error.code`: `E_UNSUPPORTED`, `E_NOT_INITIALIZED`, `E_MODEL`, `E_DOWNLOAD`, `E_CANCELLED`, `E_PERMISSION`, `E_ALREADY_RECORDING`, `E_RECORDING`, `E_FILE`, `E_BUSY`.
+
+## Common mistakes
+
+- Calling `init()` before `downloadModel()`: the model must be downloaded first; `init()` never downloads.
+- Passing a locale (`en-US`) instead of a language code (`en`).
+- Running in Expo Go or on the Old Architecture: the native module is missing and calls reject with `E_UNSUPPORTED`.
+- iOS: `NSMicrophoneUsageDescription` must be in `Info.plist`, and `audio` in `UIBackgroundModes` for background recording. The Expo plugin adds both.
+- Starting a recording while the app is in the background: start it in the foreground; it then continues in the background.
+- Transcribing a file while recording, or two files at once: rejected with `E_ALREADY_RECORDING` or `E_BUSY`. Files run one at a time, with the app on screen.
+- OGG files on iOS: not supported there (they work on Android).
+- Importing the library in Jest without a mock: there is no native code in Jest. Add `jest.mock('tinyasr.rn', () => require('tinyasr.rn/mock'))`; every function becomes a `jest.fn()`, and `emitTranscript()`, `emitError()` and `emitRecordingState()` send events to the listeners.
+
+## Measured results
+
+- Live: time from the end of speech to the final text on a 3-minute English recording was too short to notice on an iPhone 13 Pro, at most 0.5 s on a vivo V2231 (2023), and 0.9 s on a Redmi Note 5 Pro (2018).
+- Long sessions: one hour with the real microphone and the screen off lost about 0.1 s of audio on two Android phones; on the iPhone, recording resumed within a second after each of three interruptions.
+- Files: one hour of M4A audio took 60 s on an iPhone 13 Pro, about 7 minutes on the vivo and about 14 minutes on the Redmi.
+- Accuracy, words wrong on 200 read test sentences per language (FLEURS): English 9.7%, Spanish 4.9%, German 7.8%, French 9.3%, Arabic 4.6%, Urdu 13.8%, Hindi 12.1%. The README has figures for 61 more languages on smaller samples. Real conversations are harder: about a third of the words wrong on English meetings.
+
+## Documentation
+
+- [README](https://github.com/israr002/tinyasr.rn/blob/main/README.md): installation, Expo setup, usage, full API, recording options, file transcription, models and language codes, background recording, store requirements, performance, known limits, troubleshooting
+- [Example app](https://github.com/israr002/tinyasr.rn/blob/main/example/src/App.tsx): live transcription and file transcription in one screen
+- [Changelog](https://github.com/israr002/tinyasr.rn/blob/main/CHANGELOG.md)

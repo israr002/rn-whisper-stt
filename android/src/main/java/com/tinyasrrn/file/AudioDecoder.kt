@@ -25,6 +25,7 @@ internal class AudioDecoder(context: Context, source: String) : Closeable {
     private val info = MediaCodec.BufferInfo()
     private var inputDone = false
     private var outputDone = false
+    private var nextFormat: MediaFormat? = null // a format change, to apply before the next block
 
     /** Of the block last read. A decoder may change them after the first blocks. */
     var sampleRate = 0
@@ -90,48 +91,63 @@ internal class AudioDecoder(context: Context, source: String) : Closeable {
         }
     }
 
-    /** Reads the next block into [bytes]. False at the end of the audio. */
+    /**
+     * Reads the next block into [bytes]: as much as the decoder has ready, up to about
+     * BLOCK_BYTES. False at the end of the audio.
+     */
     fun read(): Boolean {
         val decoder = codec ?: return readRaw()
+        length = 0
+        nextFormat?.let {
+            readFormat(it)
+            nextFormat = null
+        }
         var idle = 0
         while (!outputDone) {
             var worked = false
-            if (!inputDone) {
-                val index = decoder.dequeueInputBuffer(TIMEOUT_US)
-                if (index >= 0) {
-                    val size = extractor.readSampleData(decoder.getInputBuffer(index)!!, 0)
-                    if (size < 0) {
-                        decoder.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                        inputDone = true
-                    } else {
-                        decoder.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
-                        extractor.advance()
-                    }
-                    worked = true
+            // Every free input buffer is filled, so the decoder works ahead of us. A frame per
+            // round trip made a compressed file take twice as long as a WAV.
+            while (!inputDone) {
+                val index = decoder.dequeueInputBuffer(0)
+                if (index < 0) break
+                val size = extractor.readSampleData(decoder.getInputBuffer(index)!!, 0)
+                if (size < 0) {
+                    decoder.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    inputDone = true
+                } else {
+                    decoder.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
+                    extractor.advance()
                 }
+                worked = true
             }
-            val index = decoder.dequeueOutputBuffer(info, TIMEOUT_US)
+            // Waits only while the block is empty
+            val index = decoder.dequeueOutputBuffer(info, if (length > 0) 0 else TIMEOUT_US)
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                // A block has one format: what is already in it goes out first
+                if (length > 0) {
+                    nextFormat = decoder.outputFormat
+                    return true
+                }
                 readFormat(decoder.outputFormat)
                 worked = true
             } else if (index >= 0) {
-                val size = info.size
-                if (size > 0) {
+                if (info.size > 0) {
                     val buffer = decoder.getOutputBuffer(index)!!
                     buffer.position(info.offset)
-                    buffer.limit(info.offset + size)
-                    take(buffer, size)
+                    buffer.limit(info.offset + info.size)
+                    append(buffer, info.size)
                 }
                 decoder.releaseOutputBuffer(index, false)
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
-                if (size > 0) return true
+                if (length >= BLOCK_BYTES) return true
                 worked = true
+            } else if (length > 0) {
+                return true
             }
-            // Each idle round waits up to two timeouts
             idle = if (worked) 0 else idle + 1
             if (idle > MAX_IDLE_ROUNDS) throw IOException("The audio decoder stopped responding")
         }
-        return false
+        return length > 0
     }
 
     /** PCM straight from the file (WAV): no decoder needed. */
@@ -145,15 +161,16 @@ internal class AudioDecoder(context: Context, source: String) : Closeable {
             if (size == 0) continue
             buffer.position(0)
             buffer.limit(size)
-            take(buffer, size)
+            length = 0
+            append(buffer, size)
             return true
         }
     }
 
-    private fun take(buffer: ByteBuffer, size: Int) {
-        if (bytes.size < size) bytes = ByteArray(size)
-        buffer.get(bytes, 0, size)
-        length = size
+    private fun append(buffer: ByteBuffer, size: Int) {
+        if (bytes.size < length + size) bytes = bytes.copyOf(maxOf(length + size, 2 * BLOCK_BYTES))
+        buffer.get(bytes, length, size)
+        length += size
     }
 
     override fun close() {
@@ -167,7 +184,8 @@ internal class AudioDecoder(context: Context, source: String) : Closeable {
 
     private companion object {
         const val TIMEOUT_US = 10_000L
-        const val MAX_IDLE_ROUNDS = 500 // about 10 s without a byte in or out
+        const val MAX_IDLE_ROUNDS = 1000 // about 10 s without a byte in or out
+        const val BLOCK_BYTES = 64 * 1024
         const val RAW_BUFFER_BYTES = 256 * 1024
     }
 }

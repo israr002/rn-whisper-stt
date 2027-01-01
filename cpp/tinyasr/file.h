@@ -262,6 +262,7 @@ class Job {
   bool Start(const tinyasr_models *models, const char *language, const std::string &hint, std::string *error) {
     char reason[256] = "";
     tinyasr_file_free(file_);
+    carry_.clear();
     file_ = tinyasr_file_new(models, language, 0, reason, sizeof(reason));
     if (!file_) {
       *error = reason[0] ? reason : "No model loaded";
@@ -278,14 +279,23 @@ class Job {
 
   // More audio (16 kHz mono in [-1, 1]). Appends to `out` the pieces that are now complete
   void Push(const float *samples, size_t count, std::vector<Segment> *out) {
-    if (count > 0) tinyasr_file_push(file_, samples, count);
     pushed_ += count;
+    // TinyASR's text depends a little on where the audio is cut. It always gets the same cuts,
+    // kPushSamples at a time, however large the blocks are that a platform's decoder delivers.
+    carry_.insert(carry_.end(), samples, samples + count);
+    size_t from = 0;
+    for (; carry_.size() - from >= kPushSamples; from += kPushSamples) {
+      tinyasr_file_push(file_, carry_.data() + from, kPushSamples);
+    }
+    carry_.erase(carry_.begin(), carry_.begin() + from);
     Drain(out);
   }
 
   // The end of the audio: appends the remaining pieces
   void Finish(std::vector<Segment> *out) {
     const size_t before = out->size();
+    if (!carry_.empty()) tinyasr_file_push(file_, carry_.data(), carry_.size());
+    carry_.clear();
     tinyasr_file_finish(file_);
     Drain(out);
     // TinyASR ends a recording that stops in the middle of a sentence with "..."
@@ -315,6 +325,7 @@ class Job {
 
   tinyasr_file *file_ = nullptr;
   uint64_t pushed_ = 0;
+  std::vector<float> carry_; // less than kPushSamples, waiting for the rest of its cut
 };
 
 } // namespace tinyasr_recording
