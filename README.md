@@ -301,11 +301,11 @@ Time taken, in the example app with the `en-es` model:
 | Recording | iPhone 13 Pro | vivo V2231 (2023) | Redmi Note 5 Pro (2018) |
 |---|---|---|---|
 | 3 minutes, WAV | 3 s | 8 s | 29 s |
-| 3 minutes, M4A | 3 s | 16 s | 34 s |
-| 30 minutes, M4A | 29 s | about 4 min | about 6 min |
-| 1 hour, M4A | 60 s | about 8.5 min | about 18 min |
+| 3 minutes, M4A | 3 s | 16 s | 29 s |
+| 30 minutes, M4A | 29 s | about 4 min | about 5 min |
+| 1 hour, M4A | 60 s | about 8.5 min | about 14 min |
 
-Compressed formats take longer than WAV on Android because the audio has to be decoded first. Memory use didn't grow with the length of the recording.
+On Android a compressed file is decoded by the phone's own decoder while the text is worked out. On the Redmi that costs no extra time; on the vivo its AAC decoder is the slower of the two, so M4A takes longer than WAV there. Memory use didn't grow with the length of the recording.
 
 ### Error codes
 
@@ -506,6 +506,37 @@ end
 **Transcripts show as `<N chars>` in the logs.** The library keeps users' speech out of the system log. To see the text while debugging: on Android run `adb shell setprop log.tag.TinyAsrRn DEBUG` (and `INFO` to turn it off again); on iOS it is shown in Debug builds.
 
 **Final text arrives late on an older Android phone.** With the screen off, some manufacturers (for example Xiaomi's MIUI) limit background apps to two slow cores, so keep the screen on for the fastest results.
+
+## Testing your app with Jest
+
+Jest runs without native code, so the library can't load there. It comes with a mock:
+
+```js
+// jest.setup.js, or at the top of a test file
+jest.mock('tinyasr.rn', () => require('tinyasr.rn/mock'));
+```
+
+Every function is a `jest.fn()` that succeeds with a small fixed result, and `MODELS` and `modelForLanguage()` answer as the library does. In a test you can check a call, change a result, or send the events of a recording:
+
+```js
+import * as TinyAsr from 'tinyasr.rn';
+
+test('shows what was said', async () => {
+  const onTranscript = jest.fn();
+  TinyAsr.addTranscriptListener(onTranscript);
+  await TinyAsr.startRecording();
+
+  // only in the mock: also emitError() and emitRecordingState()
+  TinyAsr.emitTranscript({ id: 1, text: 'Hello', isFinal: true, audioMs: 600, latencyMs: 40, language: 'en' });
+  expect(onTranscript).toHaveBeenCalledWith(expect.objectContaining({ text: 'Hello' }));
+
+  TinyAsr.transcribeFile.mockResolvedValueOnce({ text: 'From a file', segments: [], language: 'en', audioMs: 1000, elapsedMs: 50 });
+});
+```
+
+## For AI coding assistants
+
+[llms.txt](llms.txt) is a short summary of what the library does, its API, the models and the common mistakes, written for assistants such as Claude, ChatGPT and Cursor. It is also in the npm package.
 
 ## Contributing
 
