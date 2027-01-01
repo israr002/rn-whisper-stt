@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Unit tests for the JavaScript side (121, run with `yarn test` and on every pull request). Nothing changes in the package.
+
 ## 0.2.1
 
 - Android: M4A, MP3 and other compressed files are decoded ahead on a thread of their own, while the text is worked out, instead of one frame at a time in between. On a Redmi Note 5 Pro an M4A file now takes as long as a WAV (3 minutes: 34 s before, 29 s now; one hour: about 18 min before, about 14 min now). On a vivo V2231 the phone's AAC decoder is the limit: a 3-minute file takes as long as before, and one hour went from about 8.5 min to about 7 min.
