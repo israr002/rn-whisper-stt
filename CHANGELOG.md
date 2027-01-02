@@ -3,6 +3,11 @@
 ## Unreleased
 
 - Transcript events have `words`: each word of the text with its start and end time in the recording, as file results already had. On a 3-minute test recording the times agreed with `transcribeFile()` on the same audio to within 16 ms for half the words and 0.2 s for all.
+
+## 0.2.2
+
+- TinyASR updated to its version of 1 January 2027 (`82df8aa`). Its fixes that reach this library: the first word of a sentence could be lost where a file's audio was handed over in pieces; a sentence could come back with most of its text missing; and in languages written without spaces a phrase could be lost after a cut. The model files are the same, so nothing needs downloading again.
+- Checked on the same test sentences with the old and the new version (200 each in nine languages, 50 each in six more): the share of wrong words is the same or slightly lower in most languages (English 9.4% to 9.3%, Hindi 12.0% to 11.8%, Bengali 15.1% to 14.2%, Russian 7.1% to 6.2%, Thai 11.3% to 7.0% of characters), French, Chinese and Japanese are 0.1 to 0.4 points higher, and Tamil is higher only because three recordings that repeat their sentence are now written out in full.
 - Unit tests for the JavaScript side (121, run with `yarn test` and on every pull request). Nothing changes in the package.
 
 ## 0.2.1
