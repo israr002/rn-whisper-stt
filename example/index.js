@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AppRegistry, Linking, Platform, Settings } from 'react-native';
 import App from './src/App';
 import Bench from './src/Bench';
+import HooksDemo from './src/HooksDemo';
 import { name as appName } from './app.json';
 
 // Benchmark mode (see src/Bench.tsx). iOS: launch arguments `-bench 1 -benchFile ...`.
@@ -28,6 +29,7 @@ function Root() {
   const [bench, setBench] = useState(iosBenchParams);
   const [appProps, setAppProps] = useState({});
   const [checked, setChecked] = useState(Platform.OS === 'ios');
+  const [hooks, setHooks] = useState(false);
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     Linking.getInitialURL().then((url) => {
@@ -63,7 +65,11 @@ function Root() {
     });
   }, []);
   if (!checked) return null;
-  return bench ? <Bench {...bench} /> : <App {...appProps} />;
+  if (bench?.scenario === 'hooks') return <HooksDemo test={bench} />;
+  if (bench) return <Bench {...bench} />;
+  // The same dictation screen written with useModel() and useTranscription()
+  if (hooks) return <HooksDemo onBack={() => setHooks(false)} />;
+  return <App {...appProps} onOpenHooks={() => setHooks(true)} />;
 }
 
 AppRegistry.registerComponent(appName, () => Root);

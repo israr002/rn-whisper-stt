@@ -12,7 +12,8 @@
 - **Built for long sessions**: keeps transcribing with the app in the background or the screen locked, on Android and iOS, and resumes by itself after a phone call
 - **English, Spanish, French, German, Arabic, Hindi and Urdu**, with optional language detection for each sentence. Models for over 60 more languages can be downloaded too, measured on test sentences in [Performance](#performance)
 - **Recordings too**: transcribes an audio file (WAV, M4A, MP3) many times faster than it plays, with a time for every sentence and word
-- **A time for every word**, live as well as in files
+- **A time for every word**, live as well as in files, and subtitles (SRT, WebVTT) from them
+- **React hooks**: `useModel()` and `useTranscription()` for a working screen in a few lines
 - **iOS and Android**, React Native New Architecture (TurboModule)
 
 <p align="center">
@@ -119,6 +120,31 @@ Rebuild your app (`npx react-native run-android`). Minimum Android 7.0 (API 24).
 
 ## Usage
 
+### The short way: hooks
+
+```tsx
+import { Button, Text, View } from 'react-native';
+import { useModel, useTranscription } from 'tinyasr.rn';
+
+export function Dictation() {
+  // Downloads the model for the language the first time (~32 MB), then loads it
+  const model = useModel({ language: 'en' });
+  const { text, partial, isRecording, start, stop } = useTranscription();
+
+  if (!model.ready) {
+    return <Text>Getting the model: {Math.round(model.progress * 100)}%</Text>;
+  }
+  return (
+    <View>
+      <Text>{text} {partial}</Text>
+      <Button title={isRecording ? 'Stop' : 'Start'} onPress={isRecording ? stop : start} />
+    </View>
+  );
+}
+```
+
+`start()` asks for the microphone the first time. The recording keeps going in the background and with the screen locked, and stops when the component goes away. More in [Hooks](#hooks). The steps below do the same with plain functions, for code outside components.
+
 ### 1. Load a model (once)
 
 ```tsx
@@ -194,7 +220,55 @@ More on files, with progress and cancelling, in [Transcribing a file](#transcrib
 | `cancelTranscribeFile()` | Cancels the running `transcribeFile()`, which rejects with `E_CANCELLED`. Resolves with whether one was running. |
 | `addTranscriptListener(cb)` | `{ id, text, isFinal, audioMs, latencyMs, language, words }` per partial/final. See [Word times](#word-times). |
 | `addErrorListener(cb)` | `{ code, message }` for errors during recording. |
+| `useModel(choice?)` | Hook: downloads and loads a model; `{ ready, progress, error }`. See [Hooks](#hooks). |
+| `useTranscription(options?)` | Hook: live transcription in a component; `{ text, partial, finals, isRecording, interrupted, error, start, stop, reset }`. |
+| `toSRT(source, options?)`, `toVTT(source, options?)` | Subtitles from a file result or from the final events of a recording. See [Subtitles](#subtitles). |
 | `addRecordingStateListener(cb)` | `{ state: 'interrupted' \| 'resumed' }`: the system took the microphone (a phone call, Siri, an alarm, another app) and later gave it back. Recording pauses and then resumes by itself, so no restart is needed. Android 10+ and iOS. |
+
+### Hooks
+
+`useModel(choice?)` takes what `downloadModel()` takes: `{ language: 'hi' }`, `{ languages: ['en', 'es'] }`, or a model's name. It returns:
+
+| Field | |
+|---|---|
+| `ready` | The model is downloaded and loaded |
+| `progress` | 0..1 of the download, or -1 when the server didn't send a size |
+| `error` | Why it isn't ready, with `code` as for the functions |
+
+The model stays loaded when the component goes away; call `release()` to free it.
+
+`useTranscription(options?)` takes the [recording options](#recording-options), which `start(options)` can override for one recording. It returns:
+
+| Field | |
+|---|---|
+| `text` | The finished sentences so far |
+| `partial` | What is being said now; it can still change |
+| `finals` | The final event of each sentence, with its `words`, `language` and `latencyMs` |
+| `isRecording` | |
+| `interrupted` | The system has taken the microphone (a phone call, Siri, an alarm); recording resumes by itself |
+| `error` | The last thing that went wrong, with `code` |
+| `start(options?)` | Asks for the microphone if needed, clears the text and starts |
+| `stop()` | Stops and resolves with the whole transcript |
+| `reset()` | Clears the text |
+
+One recording runs at a time, so use it in one component at a time.
+
+### Subtitles
+
+`toSRT()` and `toVTT()` turn word times into subtitle files, from a file or from a live recording:
+
+```ts
+import { toSRT, toVTT, transcribeFile } from 'tinyasr.rn';
+
+const result = await transcribeFile('/path/to/talk.m4a');
+const srt = toSRT(result); // "1\n00:00:01,520 --> 00:00:04,980\nMr. Quilter is the apostle..."
+const vtt = toVTT(result, { maxChars: 42 });
+
+// Live: the finals of useTranscription(), or the final events you collected
+const live = toSRT(finals);
+```
+
+A long sentence is split at word boundaries into subtitles of at most `maxChars` characters (default 80) and `maxDurationMs` (default 7000): into parts of about the same length, after a comma or a full stop where one is near the middle. The functions return text; write it to a file with the file library your app already uses.
 
 ### Word times
 

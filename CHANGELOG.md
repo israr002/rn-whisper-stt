@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
+- `useModel()` and `useTranscription()`: React hooks that download and load a model, and give a component the live text, the partial, and `start()` / `stop()`.
+- `toSRT()` and `toVTT()`: subtitles from a file result or from the final events of a recording. A long sentence is split into parts of about the same length, after a comma or a full stop where one is near the middle.
 - Transcript events have `words`: each word of the text with its start and end time in the recording, as file results already had. On a 3-minute test recording the times agreed with `transcribeFile()` on the same audio to within 16 ms for half the words and 0.2 s for all.
+- `tinyasr.rn/mock` has the hooks and the subtitle functions too.
+- Example app: "The same with hooks" opens the dictation screen written with the two hooks, with its text as subtitles.
 
 ## 0.2.2
 
