@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Transcript events have `words`: each word of the text with its start and end time in the recording, as file results already had. On a 3-minute test recording the times agreed with `transcribeFile()` on the same audio to within 16 ms for half the words and 0.2 s for all.
+
 ## 0.2.2
 
 - TinyASR updated to its version of 1 January 2027 (`82df8aa`). Its fixes that reach this library: the first word of a sentence could be lost where a file's audio was handed over in pieces; a sentence could come back with most of its text missing; and in languages written without spaces a phrase could be lost after a cut. The model files are the same, so nothing needs downloading again.

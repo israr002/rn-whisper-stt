@@ -192,11 +192,13 @@ export default function Bench(params: BenchParams) {
 
         const finals: object[] = [];
         let partials = 0;
+        let partialsWithWords = 0;
         let t0 = 0;
         const sub = addTranscriptListener((e) => {
           const t = Date.now() - t0;
           if (!e.isFinal) {
             partials += 1;
+            if (e.words?.length) partialsWithWords += 1;
             return;
           }
           if (e.text) {
@@ -206,6 +208,7 @@ export default function Bench(params: BenchParams) {
               audioMs: e.audioMs,
               latencyMs: e.latencyMs,
               language: e.language,
+              words: e.words,
             });
           }
         });
@@ -245,6 +248,7 @@ export default function Bench(params: BenchParams) {
           loadMs,
           stopMs,
           partials,
+          partialsWithWords,
           events,
           finals,
         };

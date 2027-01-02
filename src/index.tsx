@@ -487,6 +487,12 @@ export type TranscriptEvent = {
   latencyMs: number;
   /** Code of the language the text was transcribed as (detected with "auto") */
   language: string;
+  /**
+   * The words of `text` with their times, counted in the audio recorded since startRecording()
+   * (time the microphone was taken away, for example by a phone call, isn't counted). A partial
+   * has the words found so far; the final has the ones to keep.
+   */
+  words: FileWord[];
 };
 
 export type FileOptions = {
@@ -498,7 +504,7 @@ export type FileOptions = {
   prompt?: string;
 };
 
-/** A word and when it is spoken in the file. */
+/** A word and when it is spoken: in the file, or in a recording's audio. */
 export type FileWord = {
   text: string;
   startMs: number;

@@ -20,7 +20,6 @@
 
 - Short voice commands where the phone's built-in recognizer is enough and no download is wanted: consider expo-speech-recognition.
 - Speaker labels (who said what): not provided.
-- Word timestamps for live microphone text: not provided (files have them).
 - Bluetooth microphones: the phone's own microphone is used.
 - One conversation in two languages that are not in the same model (for example English and Hindi): one model is loaded at a time.
 - Old Architecture apps and Expo Go.
@@ -96,7 +95,7 @@ await init({ languages: ['en', 'ru'] }); // both in one model; each sentence's l
 
 Functions: `downloadModel`, `cancelDownload`, `getModelPath`, `deleteModel`, `modelForLanguage`, `init`, `isInitialized`, `release`, `requestMicrophonePermission`, `startRecording`, `stopRecording`, `isRecording`, `transcribeFile`, `cancelTranscribeFile`, `addTranscriptListener`, `addErrorListener`, `addRecordingStateListener`.
 
-- Transcript event: `{ id, text, isFinal, audioMs, latencyMs, language }`.
+- Transcript event: `{ id, text, isFinal, audioMs, latencyMs, language, words }`. `words` is `[{ text, startMs, endMs }]`, with times counted in the audio recorded since `startRecording()`; use the words of final events.
 - Recording options: `language`, `languages`, `prompt` (names and terms to prefer, comma-separated), `endSilenceMs` (pause that ends a sentence, default 700), `livePartials`, `partialIntervalMs`, `speechThreshold`, `silenceThreshold`, `preRollMs`, `minUtteranceMs`, `maxUtteranceMs`, `foregroundService` (Android background recording, default true), `notificationTitle`, `notificationText`.
 - Errors reject with `error.code`: `E_UNSUPPORTED`, `E_NOT_INITIALIZED`, `E_MODEL`, `E_DOWNLOAD`, `E_CANCELLED`, `E_PERMISSION`, `E_ALREADY_RECORDING`, `E_RECORDING`, `E_FILE`, `E_BUSY`.
 

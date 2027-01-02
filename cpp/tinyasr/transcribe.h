@@ -29,10 +29,36 @@ inline float Gain(const float *samples, size_t count) {
   return std::max(1.0f, std::min(kMaxPeak / std::max(peak, 1e-5f), kTargetLevel / std::max(level[p95], 1e-5f)));
 }
 
-// Appends the "text" values of a [{"text":"...","start":..,"end":..}, ...] array to `out`, separated
-// by spaces. A word with "join":true follows the one before without a space (Chinese characters,
-// Khmer syllables). TinyASR escapes only quotes, backslashes and control characters.
-inline void AppendTexts(const char *json, std::string *out) {
+// A word and when it is spoken, in seconds from the start of the audio it was found in
+struct Word {
+  std::string text;
+  double start = 0;
+  double end = 0;
+};
+
+namespace detail {
+
+// The number after `key` in `json`, or 0
+inline double Number(const char *json, const char *limit, const char *key) {
+  const char *p = std::strstr(json, key);
+  if (!p || p >= limit) return 0;
+  p += std::strlen(key);
+  double value = 0;
+  for (; std::isdigit((unsigned char)*p); p++) value = value * 10 + (*p - '0');
+  if (*p == '.') {
+    double place = 0.1;
+    for (p++; std::isdigit((unsigned char)*p); p++, place /= 10) value += (*p - '0') * place;
+  }
+  return value;
+}
+
+} // namespace detail
+
+// Appends the words of a [{"text":"...","start":..,"end":..}, ...] array to `out`, separated by
+// spaces, and to `words` (unless null) with their times. A word with "join":true follows the one
+// before without a space (Chinese characters, Khmer syllables). TinyASR escapes only quotes,
+// backslashes and control characters.
+inline void AppendWords(const char *json, std::string *out, std::vector<Word> *words) {
   static const char kKey[] = "\"text\":\"";
   for (const char *p = json; (p = std::strstr(p, kKey)) != nullptr;) {
     p += sizeof(kKey) - 1;
@@ -54,10 +80,19 @@ inline void AppendTexts(const char *json, std::string *out) {
     if (text.empty()) continue;
     // The rest of the word's object holds only numbers and this flag
     const char *end = std::strchr(p, '}');
+    const char *limit = end ? end : p + std::strlen(p);
     const char *flag = std::strstr(p, "\"join\":true");
-    const bool join = flag && end && flag < end;
+    const bool join = flag && flag < limit;
     if (!out->empty() && !join) *out += ' ';
     *out += text;
+    if (words) {
+      // Control characters became spaces: not kept around a word
+      text.erase(0, text.find_first_not_of(' '));
+      text.erase(text.find_last_not_of(' ') + 1);
+      if (!text.empty()) {
+        words->push_back({text, detail::Number(p, limit, "\"start\":"), detail::Number(p, limit, "\"end\":")});
+      }
+    }
   }
 }
 
@@ -83,7 +118,7 @@ inline void TrimEnd(std::string *text) {
 // `hint`: names and terms to prefer, or empty. `beam`: 0 = the library's default (4), 1 = greedy (which
 // ignores the hint). False on an error, with the reason in `error`.
 inline bool Run(const tinyasr_models *models, const std::vector<float> &samples, const char *language,
-                const std::string &hint, uint32_t beam, std::string *text, std::string *error) {
+                const std::string &hint, uint32_t beam, std::string *text, std::vector<Word> *words, std::string *error) {
   char reason[256] = "";
   tinyasr_file *file = tinyasr_file_new(models, language, beam, reason, sizeof(reason));
   if (!file) {
@@ -91,32 +126,39 @@ inline bool Run(const tinyasr_models *models, const std::vector<float> &samples,
     return false;
   }
   text->clear();
+  if (words) words->clear();
   // At its default strength (0): on 200 FLEURS clips it got 232 of 263 names right instead of 200, and
   // never wrote a name that wasn't said. At 4 it began to
   if (!hint.empty()) tinyasr_file_set_context(file, hint.c_str(), nullptr, nullptr, 0);
   tinyasr_file_push(file, samples.data(), samples.size());
   tinyasr_file_finish(file);
-  while (const char *json = tinyasr_file_next(file)) AppendTexts(json, text);
+  while (const char *json = tinyasr_file_next(file)) AppendWords(json, text, words);
   tinyasr_file_free(file);
   TrimEnd(text);
+  if (words && !words->empty()) {
+    TrimEnd(&words->back().text);
+    if (words->back().text.empty()) words->pop_back();
+  }
   return true;
 }
 
 // 16 kHz mono PCM in [-1, 1]. `retryIfEmpty`: the default search sometimes picks "no text" for real
 // speech, and a greedy pass finds about half of it. On noise that pass invents text instead, so only
 // ask for it when the voice detector is sure there was speech. `retried` says whether it ran.
+// `words`: null, or where to put the words with their times from the start of `samples`.
 inline bool Transcribe(const tinyasr_models *models, const float *samples, size_t count, const char *language,
-                       const std::string &hint, bool retryIfEmpty, std::string *text, bool *retried, std::string *error) {
+                       const std::string &hint, bool retryIfEmpty, std::string *text, std::vector<Word> *words, bool *retried,
+                       std::string *error) {
   std::vector<float> audio(samples, samples + count);
   const float gain = Gain(samples, count);
   if (gain > 1.0f) {
     for (float &x : audio) x *= gain;
   }
   *retried = false;
-  if (!Run(models, audio, language, hint, 0, text, error)) return false;
+  if (!Run(models, audio, language, hint, 0, text, words, error)) return false;
   if (!text->empty() || !retryIfEmpty) return true;
   *retried = true;
-  return Run(models, audio, language, hint, 1, text, error);
+  return Run(models, audio, language, hint, 1, text, words, error);
 }
 
 } // namespace tinyasr_utterance

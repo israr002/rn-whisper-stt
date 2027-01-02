@@ -10,8 +10,11 @@ data class LanguageGuess(val language: String, val probability: Float)
 /** A piece of a recording's text (a sentence, or part of a long one) and where it is in the recording. */
 data class FileSegment(val text: String, val startMs: Long, val endMs: Long, val words: List<FileWord> = emptyList())
 
-/** A word of a [FileSegment] and when it is spoken. */
+/** A word and when it is spoken: in the file, or from the start of an utterance's audio. */
 data class FileWord(val text: String, val startMs: Long, val endMs: Long)
+
+/** What [TinyAsrEngine.transcribe] found in an utterance. */
+class Utterance(val text: String, val words: List<FileWord>)
 
 /**
  * Turns one utterance into text with TinyASR (Apache-2.0, https://github.com/dkaraush/tinyasr), and
@@ -98,18 +101,20 @@ class TinyAsrEngine(private val context: Context) {
      * 16kHz mono PCM in [-1, 1]. [hint]: names and terms to prefer. [retryIfEmpty]: there surely was
      * speech, so try harder before returning no text. A run can't be stopped.
      */
-    fun transcribe(samples: FloatArray, language: String, hint: String? = null, retryIfEmpty: Boolean = false): String {
+    fun transcribe(samples: FloatArray, language: String, hint: String? = null, retryIfEmpty: Boolean = false): Utterance {
         check(ptr != 0L) { "No model loaded" } // the native code doesn't check
         val t0 = SystemClock.elapsedRealtime()
         val threads = CpuCores.threadsForNow()
         val retried = BooleanArray(1)
-        val text = String(
+        // The text, then startMs, endMs and text of each word
+        val fields = String(
             nativeTranscribe(ptr, samples, threads, language, hint.orEmpty().toByteArray(), retryIfEmpty, retried),
             Charsets.UTF_8,
-        )
+        ).split('\t')
+        val words = (1 until fields.size - 2 step 3).map { i -> FileWord(fields[i + 2], fields[i].toLong(), fields[i + 1].toLong()) }
         Log.i(TIMING_TAG, "audio=${samples.size / 16}ms total=${SystemClock.elapsedRealtime() - t0}ms " +
             "threads=$threads lang=$language" + if (retried[0]) " retried" else "")
-        return text
+        return Utterance(fields[0], words)
     }
 
     private fun loadDetector(): Boolean {

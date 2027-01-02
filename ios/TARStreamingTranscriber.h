@@ -25,9 +25,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) NSString *audioFile;
 @end
 
+/// `words`: {text, startMs, endMs}, with times from the start of the recording's audio.
 /// `language`: code the text was transcribed as
-typedef void (^TARTranscriptHandler)(int segmentId, NSString *text, BOOL isFinal, int audioMs, double latencyMs,
-                                     NSString *language);
+typedef void (^TARTranscriptHandler)(int segmentId, NSString *text, NSArray<NSDictionary<NSString *, id> *> *words,
+                                     BOOL isFinal, int audioMs, double latencyMs, NSString *language);
 typedef void (^TARErrorHandler)(NSString *message);
 /// "interrupted": the system took the microphone (a call, Siri, another app's audio); no audio
 /// arrives until "resumed".
