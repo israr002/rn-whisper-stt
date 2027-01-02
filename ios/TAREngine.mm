@@ -128,7 +128,7 @@ static uint32_t ThreadCount(void) {
   // Warm-up: the first run allocates buffers and starts the threads
   const CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
   std::vector<float> silence(kSampleRate, 0.0f);
-  [self transcribe:silence.data() count:(int)silence.size() language:self.defaultLanguage hint:nil retryIfEmpty:NO];
+  [self transcribe:silence.data() count:(int)silence.size() language:self.defaultLanguage hint:nil retryIfEmpty:NO words:nil];
   NSLog(@"[TinyAsrRn] warmup=%.0fms threads=%u", (CFAbsoluteTimeGetCurrent() - t) * 1000, threads);
   return YES;
 }
@@ -162,17 +162,29 @@ static uint32_t ThreadCount(void) {
                    count:(int)count
                 language:(NSString *)language
                     hint:(nullable NSString *)hint
-            retryIfEmpty:(BOOL)retryIfEmpty {
+            retryIfEmpty:(BOOL)retryIfEmpty
+                   words:(NSArray<NSDictionary<NSString *, id> *> *_Nullable *_Nullable)words {
   const CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
   std::string text, error;
+  std::vector<tinyasr_utterance::Word> found;
   bool retried = false;
+  if (words) *words = @[];
   if (!tinyasr_utterance::Transcribe(_models, samples, (size_t)count, language.UTF8String, hint.UTF8String ?: "",
-                                     retryIfEmpty, &text, &retried, &error)) {
+                                     retryIfEmpty, &text, words ? &found : nullptr, &retried, &error)) {
     NSLog(@"[TinyAsrRn] transcribing failed: %s", error.c_str());
     return @"";
   }
   NSLog(@"[TinyAsrRn] audio=%dms total=%.0fms lang=%@%s", count / 16, (CFAbsoluteTimeGetCurrent() - t) * 1000,
         language, retried ? " retried" : "");
+  if (words) {
+    NSMutableArray<NSDictionary<NSString *, id> *> *list = [NSMutableArray arrayWithCapacity:found.size()];
+    for (const auto &word : found) {
+      NSString *wordText = [[NSString alloc] initWithBytes:word.text.data() length:word.text.size() encoding:NSUTF8StringEncoding];
+      if (!wordText) continue;
+      [list addObject:@{@"text" : wordText, @"startMs" : @(llround(word.start * 1000)), @"endMs" : @(llround(word.end * 1000))}];
+    }
+    *words = list;
+  }
   return [[NSString alloc] initWithBytes:text.data() length:text.size() encoding:NSUTF8StringEncoding] ?: @"";
 }
 

@@ -61,6 +61,7 @@ describe('mock', () => {
       audioMs: 500,
       latencyMs: 40,
       language: 'en',
+      words: [{ text: 'hi', startMs: 100, endMs: 400 }],
     };
     mock.emitTranscript(event);
     subscription.remove();

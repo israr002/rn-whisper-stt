@@ -265,8 +265,9 @@ RCT_EXPORT_MODULE()
               worker:_worker
         vadModelPath:vadPath
               config:config
-        onTranscript:^(int segmentId, NSString *text, BOOL isFinal, int audioMs, double latencyMs, NSString *lang) {
-          [weakSelf onTranscript:segmentId text:text isFinal:isFinal audioMs:audioMs latencyMs:latencyMs language:lang];
+        onTranscript:^(int segmentId, NSString *text, NSArray<NSDictionary<NSString *, id> *> *words, BOOL isFinal,
+                       int audioMs, double latencyMs, NSString *lang) {
+          [weakSelf onTranscript:segmentId text:text words:words isFinal:isFinal audioMs:audioMs latencyMs:latencyMs language:lang];
         }
              onError:^(NSString *message) {
                [weakSelf emit:kEventError body:@{@"code" : @"E_RECORDING", @"message" : message}];
@@ -286,6 +287,7 @@ RCT_EXPORT_MODULE()
 
 - (void)onTranscript:(int)segmentId
                 text:(NSString *)text
+               words:(NSArray<NSDictionary<NSString *, id> *> *)words
              isFinal:(BOOL)isFinal
              audioMs:(int)audioMs
            latencyMs:(double)latencyMs
@@ -303,6 +305,7 @@ RCT_EXPORT_MODULE()
           @"audioMs" : @(audioMs),
           @"latencyMs" : @(latencyMs),
           @"language" : language,
+          @"words" : words,
         }];
 }
 

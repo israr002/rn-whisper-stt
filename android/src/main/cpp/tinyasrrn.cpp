@@ -70,7 +70,8 @@ Java_com_tinyasrrn_engine_TinyAsrEngine_nativeLanguages(JNIEnv *env, jobject, jl
     return out;
 }
 
-// `hint`: UTF-8. Returns UTF-8 text. `retried` (one element) is set to whether the second pass ran
+// `hint`: UTF-8. Returns UTF-8: the text, then startMs, endMs and text of each word, separated by tabs.
+// `retried` (one element) is set to whether the second pass ran
 JNIEXPORT jbyteArray JNICALL
 Java_com_tinyasrrn_engine_TinyAsrEngine_nativeTranscribe(
         JNIEnv *env, jobject, jlong ptr, jfloatArray samples, jint threads, jstring language,
@@ -84,16 +85,22 @@ Java_com_tinyasrrn_engine_TinyAsrEngine_nativeTranscribe(
     const std::vector<float> audio = ToFloats(env, samples);
     const std::vector<uint8_t> hintBytes = ToBytes(env, hint);
     std::string text, error;
+    std::vector<tinyasr_utterance::Word> words;
     bool secondPass = false;
     const bool ok = tinyasr_utterance::Transcribe(model->models, audio.data(), audio.size(), ToString(env, language).c_str(),
                                                   std::string(hintBytes.begin(), hintBytes.end()), retryIfEmpty,
-                                                  &text, &secondPass, &error);
+                                                  &text, &words, &secondPass, &error);
     if (!ok) {
         ThrowRuntime(env, error);
         return nullptr;
     }
     const jboolean flag = secondPass;
     env->SetBooleanArrayRegion(retried, 0, 1, &flag);
+    // Text has no tabs: control characters became spaces
+    for (const auto &word : words) {
+        text += '\t' + std::to_string(llround(word.start * 1000)) + '\t' + std::to_string(llround(word.end * 1000)) +
+                '\t' + word.text;
+    }
     // Bytes, not NewStringUTF: that takes modified UTF-8
     jbyteArray out = env->NewByteArray((jsize) text.size());
     env->SetByteArrayRegion(out, 0, (jsize) text.size(), reinterpret_cast<const jbyte *>(text.data()));

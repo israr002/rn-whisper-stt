@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Transcript events have `words`: each word of the text with its start and end time in the recording, as file results already had. On a 3-minute test recording the times agreed with `transcribeFile()` on the same audio to within 16 ms for half the words and 0.2 s for all.
 - Unit tests for the JavaScript side (121, run with `yarn test` and on every pull request). Nothing changes in the package.
 
 ## 0.2.1

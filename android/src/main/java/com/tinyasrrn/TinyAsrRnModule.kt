@@ -15,6 +15,7 @@ import com.facebook.react.modules.core.PermissionAwareActivity
 import com.tinyasrrn.recorder.RecordingService
 import com.tinyasrrn.recorder.StreamingTranscriber
 import com.tinyasrrn.engine.FileSegment
+import com.tinyasrrn.engine.FileWord
 import com.tinyasrrn.engine.TinyAsrEngine
 import com.tinyasrrn.file.FileCancelledException
 import com.tinyasrrn.file.FileInputException
@@ -322,15 +323,17 @@ class TinyAsrRnModule(reactContext: ReactApplicationContext) :
     putString("text", segment.text)
     putDouble("startMs", segment.startMs.toDouble())
     putDouble("endMs", segment.endMs.toDouble())
-    putArray("words", Arguments.createArray().apply {
-      segment.words.forEach { word ->
-        pushMap(Arguments.createMap().apply {
-          putString("text", word.text)
-          putDouble("startMs", word.startMs.toDouble())
-          putDouble("endMs", word.endMs.toDouble())
-        })
-      }
-    })
+    putArray("words", wordArray(segment.words))
+  }
+
+  private fun wordArray(words: List<FileWord>) = Arguments.createArray().apply {
+    words.forEach { word ->
+      pushMap(Arguments.createMap().apply {
+        putString("text", word.text)
+        putDouble("startMs", word.startMs.toDouble())
+        putDouble("endMs", word.endMs.toDouble())
+      })
+    }
   }
 
   // Required by NativeEventEmitter
@@ -338,7 +341,9 @@ class TinyAsrRnModule(reactContext: ReactApplicationContext) :
   override fun removeListeners(count: Double) {}
 
   private val listener = object : StreamingTranscriber.Listener {
-    override fun onTranscript(segmentId: Int, text: String, isFinal: Boolean, audioMs: Int, latencyMs: Long, language: String) {
+    override fun onTranscript(
+      segmentId: Int, text: String, words: List<FileWord>, isFinal: Boolean, audioMs: Int, latencyMs: Long, language: String,
+    ) {
       if (isFinal) synchronized(finalSegments) { finalSegments[segmentId] = text }
       emit(EVENT_TRANSCRIPT, Arguments.createMap().apply {
         putInt("id", segmentId)
@@ -347,6 +352,7 @@ class TinyAsrRnModule(reactContext: ReactApplicationContext) :
         putInt("audioMs", audioMs)
         putDouble("latencyMs", latencyMs.toDouble())
         putString("language", language)
+        putArray("words", wordArray(words))
       })
     }
 

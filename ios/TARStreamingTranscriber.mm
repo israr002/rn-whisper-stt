@@ -118,11 +118,13 @@ static const double kHeartbeatMs = 30000;
   // A too-short burst (e.g. "ask not" under noise) waiting to be prepended to the next utterance
   std::vector<float> _carry;
   int _carrySpeechMs, _chunksSinceCarry;
+  uint64_t _position; // samples of the recording pushed so far
 
   // --- Last result: _worker only ---
   int _cachedId;
   size_t _cachedSpeechEnd;
   NSString *_cachedText;
+  NSArray<NSDictionary<NSString *, id> *> *_cachedWords;
   NSString *_cachedLanguage;
 
   // --- Language (same rules as Android). Detection on a second of audio is unreliable, so an
@@ -173,6 +175,7 @@ static const float kRetryMinProb = 0.8f;
                      : config.languages.count == 1 ? config.languages[0]
                                                    : engine.defaultLanguage;
     _cachedText = @"";
+    _cachedWords = @[];
   }
   return self;
 }
@@ -488,6 +491,7 @@ static const float kRetryMinProb = 0.8f;
     self->_audio.clear();
     self->_active = self->_inSpeech = NO;
     self->_segmentId = 0;
+    self->_position = 0;
     self->_carry.clear();
     self->_levels.clear();
     self->_gain = 1;
@@ -541,6 +545,7 @@ static const float kRetryMinProb = 0.8f;
 
 - (void)push:(const std::vector<float> &)frame prob:(float)prob rms:(float)rms {
   const int chunkMs = [self chunkMs];
+  _position += frame.size();
   if (!_active) {
     if (!_carry.empty() && ++_chunksSinceCarry * chunkMs > _config.carryWindowMs) {
       NSLog(@"[TinyAsrRn] Dropped %dms speech burst (nothing followed)", _carrySpeechMs);
@@ -661,7 +666,7 @@ static const float kRetryMinProb = 0.8f;
       _carrySpeechMs = _speechMs;
       _chunksSinceCarry = 0;
     }
-    if (_config.livePartials) _onTranscript(_segmentId, @"", YES, 0, 0, _fixedLanguage);
+    if (_config.livePartials) _onTranscript(_segmentId, @"", @[], YES, 0, 0, _fixedLanguage);
     return;
   }
   const size_t end = [self trimmedEnd];
@@ -715,6 +720,8 @@ static const float kRetryMinProb = 0.8f;
 
   int segmentId = _segmentId;
   size_t speechEnd = _speechEnd;
+  // The utterance's audio ends at _position: exact for all of it but a carried burst
+  const long long startMs = (long long)((_position - MIN(_position, (uint64_t)_audio.size())) * 1000 / kSampleRate);
   const BOOL retryIfEmpty = isFinal && [self surelySpeech];
   auto samples = std::make_shared<std::vector<float>>(_audio.begin(), _audio.begin() + end);
   double queuedAt = NowMs();
@@ -727,18 +734,35 @@ static const float kRetryMinProb = 0.8f;
     BOOL reuse = isFinal && self->_cachedId == segmentId && self->_cachedSpeechEnd >= speechEnd &&
                  !(retryIfEmpty && self->_cachedText.length == 0);
     NSString *language = reuse ? self->_cachedLanguage : [self languageFor:segmentId samples:*samples live:live];
-    NSString *text = reuse ? self->_cachedText
-                           : [self->_engine transcribe:samples->data()
-                                                 count:(int)samples->size()
-                                              language:language
-                                                  hint:self->_config.prompt
-                                          retryIfEmpty:retryIfEmpty];
-    // Text without a letter or digit (a lone "." for noise) is treated like an empty result
-    if ([text rangeOfCharacterFromSet:NSCharacterSet.alphanumericCharacterSet].location == NSNotFound) text = @"";
+    NSString *text = self->_cachedText;
+    NSArray<NSDictionary<NSString *, id> *> *words = self->_cachedWords;
+    if (!reuse) {
+      NSArray<NSDictionary<NSString *, id> *> *found = nil;
+      text = [self->_engine transcribe:samples->data()
+                                 count:(int)samples->size()
+                              language:language
+                                  hint:self->_config.prompt
+                          retryIfEmpty:retryIfEmpty
+                                 words:&found];
+      // Text without a letter or digit (a lone "." for noise) is treated like an empty result
+      if ([text rangeOfCharacterFromSet:NSCharacterSet.alphanumericCharacterSet].location == NSNotFound) text = @"";
+      NSMutableArray<NSDictionary<NSString *, id> *> *shifted = [NSMutableArray arrayWithCapacity:found.count];
+      if (text.length > 0) {
+        for (NSDictionary<NSString *, id> *word in found) {
+          [shifted addObject:@{
+            @"text" : word[@"text"],
+            @"startMs" : @(startMs + [word[@"startMs"] longLongValue]),
+            @"endMs" : @(startMs + [word[@"endMs"] longLongValue]),
+          }];
+        }
+      }
+      words = shifted;
+    }
     if (live) self->_nextLivePartialAt = NowMs() + (NowMs() - startedAt);
     self->_cachedId = segmentId;
     self->_cachedSpeechEnd = speechEnd;
     self->_cachedText = text;
+    self->_cachedWords = words;
     self->_cachedLanguage = language;
     int audioMs = (int)(samples->size() * 1000 / kSampleRate);
     double latency = NowMs() - queuedAt;
@@ -746,7 +770,7 @@ static const float kRetryMinProb = 0.8f;
           !isFinal ? @"partial" : (reuse ? @"final(reused)" : @"final"), audioMs, latency, language, LogText(text));
     // An early run at a pause is still made without livePartials: the final reuses it
     if (isFinal || self->_config.livePartials) {
-      self->_onTranscript(segmentId, text, isFinal, audioMs, latency, language);
+      self->_onTranscript(segmentId, text, words, isFinal, audioMs, latency, language);
     }
     self->_workerBusy = false;
   });

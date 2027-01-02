@@ -17,6 +17,7 @@ import androidx.core.app.ActivityCompat
 import com.tinyasrrn.LogText
 import com.tinyasrrn.vad.SileroVad
 import com.tinyasrrn.engine.CpuCores
+import com.tinyasrrn.engine.FileWord
 import com.tinyasrrn.engine.TinyAsrEngine
 import java.io.BufferedInputStream
 import java.io.Closeable
@@ -70,7 +71,10 @@ class StreamingTranscriber(
 
     interface Listener {
         // `language`: code the text was transcribed as
-        fun onTranscript(segmentId: Int, text: String, isFinal: Boolean, audioMs: Int, latencyMs: Long, language: String)
+        /** [words]: with times from the start of the recording's audio. */
+        fun onTranscript(
+            segmentId: Int, text: String, words: List<FileWord>, isFinal: Boolean, audioMs: Int, latencyMs: Long, language: String,
+        )
         fun onError(message: String)
         // "interrupted": the system silenced our microphone (a call, or another app with capture
         // priority); "resumed" when audio comes back
@@ -333,6 +337,7 @@ class StreamingTranscriber(
         private var speechEnd = 0          // audio length right after the last speech chunk
         private var submittedSpeechEnd = -1
         private var vadResetPending = false
+        private var position = 0L          // samples of the recording pushed so far
 
         // A too-short burst (e.g. "ask not" under noise) waiting to be prepended to the next utterance
         private var carry: FloatArray? = null
@@ -373,6 +378,7 @@ class StreamingTranscriber(
         fun consumeVadReset(): Boolean = vadResetPending.also { vadResetPending = false }
 
         fun push(frame: FloatArray, prob: Float) {
+            position += frame.size
             if (!active) {
                 if (carry != null && ++chunksSinceCarry * chunkMs > config.carryWindowMs) {
                     Log.d(TAG, "Dropped ${carrySpeechMs}ms speech burst (nothing followed)")
@@ -461,7 +467,8 @@ class StreamingTranscriber(
         private fun submitted(end: Int, isFinal: Boolean, live: Boolean = false) {
             lastPartialAt = SystemClock.elapsedRealtime()
             submittedSpeechEnd = speechEnd
-            submit(segmentId, audio.copyOf(end.coerceIn(1, length)), isFinal, speechEnd, live, isFinal && surelySpeech())
+            // The utterance's audio ends at `position`: exact for all of it but a carried burst
+            submit(segmentId, audio.copyOf(end.coerceIn(1, length)), position - length, isFinal, speechEnd, live, isFinal && surelySpeech())
         }
 
         /**
@@ -490,7 +497,7 @@ class StreamingTranscriber(
                     carrySpeechMs = speechMs
                     chunksSinceCarry = 0
                 }
-                if (config.livePartials) listener.onTranscript(segmentId, "", true, 0, 0, fixedLanguage)
+                if (config.livePartials) listener.onTranscript(segmentId, "", emptyList(), true, 0, 0, fixedLanguage)
                 return
             }
             val end = trimmedEnd()
@@ -529,6 +536,7 @@ class StreamingTranscriber(
     private var cachedId = -1
     private var cachedSpeechEnd = -1
     private var cachedText = ""
+    private var cachedWords = emptyList<FileWord>()
     private var cachedLanguage = ""
 
     // Language detection state, touched only on the worker thread. Detection on a second of audio
@@ -564,7 +572,10 @@ class StreamingTranscriber(
         return guess.language
     }
 
-    private fun submit(segmentId: Int, samples: FloatArray, isFinal: Boolean, speechEnd: Int, live: Boolean, retryIfEmpty: Boolean) {
+    // `start`: where `samples` begin in the recording, in samples
+    private fun submit(
+        segmentId: Int, samples: FloatArray, start: Long, isFinal: Boolean, speechEnd: Int, live: Boolean, retryIfEmpty: Boolean,
+    ) {
         val queuedAt = SystemClock.elapsedRealtime()
         workerBusy.set(true)
         worker.execute {
@@ -576,8 +587,15 @@ class StreamingTranscriber(
                 val reuse = isFinal && cachedId == segmentId && cachedSpeechEnd >= speechEnd &&
                     !(retryIfEmpty && cachedText.isEmpty())
                 val language = if (reuse) cachedLanguage else languageFor(segmentId, samples, live)
-                val text = if (reuse) cachedText
-                    else dropNonSpeech(engine.transcribe(samples, language, config.prompt, retryIfEmpty).trim())
+                var text = cachedText
+                var words = cachedWords
+                if (!reuse) {
+                    val found = engine.transcribe(samples, language, config.prompt, retryIfEmpty)
+                    text = dropNonSpeech(found.text.trim())
+                    val startMs = start * 1000 / SAMPLE_RATE
+                    words = if (text.isEmpty()) emptyList()
+                        else found.words.map { FileWord(it.text, startMs + it.startMs, startMs + it.endMs) }
+                }
                 if (live) {
                     val now = SystemClock.elapsedRealtime()
                     nextLivePartialAt = now + (now - startedAt)
@@ -585,13 +603,14 @@ class StreamingTranscriber(
                 cachedId = segmentId
                 cachedSpeechEnd = speechEnd
                 cachedText = text
+                cachedWords = words
                 cachedLanguage = language
                 val latency = SystemClock.elapsedRealtime() - queuedAt
                 val audioMs = samples.size * 1000 / SAMPLE_RATE
                 val kind = if (!isFinal) "partial" else if (reuse) "final(reused)" else "final"
                 Log.i(TAG, "#$segmentId $kind audio=${audioMs}ms latency=${latency}ms lang=$language: ${LogText.of(text)}")
                 // An early run at a pause is still made without livePartials: the final reuses it
-                if (isFinal || config.livePartials) listener.onTranscript(segmentId, text, isFinal, audioMs, latency, language)
+                if (isFinal || config.livePartials) listener.onTranscript(segmentId, text, words, isFinal, audioMs, latency, language)
             } catch (e: Exception) {
                 Log.e(TAG, "Transcription failed", e)
                 listener.onError(e.message ?: e.toString())

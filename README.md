@@ -12,6 +12,7 @@
 - **Built for long sessions**: keeps transcribing with the app in the background or the screen locked, on Android and iOS, and resumes by itself after a phone call
 - **English, Spanish, French, German, Arabic, Hindi and Urdu**, with optional language detection for each sentence. Models for over 60 more languages can be downloaded too, measured on test sentences in [Performance](#performance)
 - **Recordings too**: transcribes an audio file (WAV, M4A, MP3) many times faster than it plays, with a time for every sentence and word
+- **A time for every word**, live as well as in files
 - **iOS and Android**, React Native New Architecture (TurboModule)
 
 <p align="center">
@@ -191,9 +192,24 @@ More on files, with progress and cancelling, in [Transcribing a file](#transcrib
 | `isRecording()` | Whether a recording session is active. |
 | `transcribeFile(path, options?, onProgress?)` | Transcribes an audio file without playing it; resolves with `{ text, segments, language, audioMs, elapsedMs }`. See [Transcribing a file](#transcribing-a-file). |
 | `cancelTranscribeFile()` | Cancels the running `transcribeFile()`, which rejects with `E_CANCELLED`. Resolves with whether one was running. |
-| `addTranscriptListener(cb)` | `{ id, text, isFinal, audioMs, latencyMs, language }` per partial/final. |
+| `addTranscriptListener(cb)` | `{ id, text, isFinal, audioMs, latencyMs, language, words }` per partial/final. See [Word times](#word-times). |
 | `addErrorListener(cb)` | `{ code, message }` for errors during recording. |
 | `addRecordingStateListener(cb)` | `{ state: 'interrupted' \| 'resumed' }`: the system took the microphone (a phone call, Siri, an alarm, another app) and later gave it back. Recording pauses and then resumes by itself, so no restart is needed. Android 10+ and iOS. |
+
+### Word times
+
+Every transcript event has the words of its text with the time each one is spoken, for captions, highlighting the word being said, or jumping to a place in a recording you keep:
+
+```ts
+addTranscriptListener(({ isFinal, words }) => {
+  if (isFinal) console.log(words); // [{ text: 'Hello,', startMs: 1520, endMs: 1840 }, ...]
+});
+```
+
+- Times count the audio recorded since `startRecording()`, in milliseconds. Time during which the system had taken the microphone away, for example for a phone call, isn't counted.
+- Punctuation stays attached to its word. In languages written without spaces, a word is often one character.
+- A partial has the words found so far, and they can still change; keep the ones of the final.
+- On a 3-minute test recording the times agreed with those from `transcribeFile()` on the same audio: within 16 ms for half the words, and within 0.2 s for all of them.
 
 ### Recording options
 
@@ -527,7 +543,7 @@ test('shows what was said', async () => {
   await TinyAsr.startRecording();
 
   // only in the mock: also emitError() and emitRecordingState()
-  TinyAsr.emitTranscript({ id: 1, text: 'Hello', isFinal: true, audioMs: 600, latencyMs: 40, language: 'en' });
+  TinyAsr.emitTranscript({ id: 1, text: 'Hello', isFinal: true, audioMs: 600, latencyMs: 40, language: 'en', words: [] });
   expect(onTranscript).toHaveBeenCalledWith(expect.objectContaining({ text: 'Hello' }));
 
   TinyAsr.transcribeFile.mockResolvedValueOnce({ text: 'From a file', segments: [], language: 'en', audioMs: 1000, elapsedMs: 50 });

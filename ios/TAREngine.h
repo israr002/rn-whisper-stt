@@ -48,12 +48,14 @@ NS_ASSUME_NONNULL_BEGIN
                           probability:(float *)probability;
 
 /// 16 kHz mono PCM in [-1, 1]. `hint`: names and terms to prefer. `retryIfEmpty`: there surely was
-/// speech, so try harder before returning no text. A run can't be stopped.
+/// speech, so try harder before returning no text. A run can't be stopped. `words`: nil, or where
+/// to put the words as {text, startMs, endMs}, with times from the start of `samples`.
 - (NSString *)transcribe:(const float *)samples
                    count:(int)count
                 language:(NSString *)language
                     hint:(nullable NSString *)hint
-            retryIfEmpty:(BOOL)retryIfEmpty;
+            retryIfEmpty:(BOOL)retryIfEmpty
+                   words:(NSArray<NSDictionary<NSString *, id> *> *_Nullable *_Nullable)words;
 
 /// A whole recording, fed as it is decoded (see TARFileTranscriber). One at a time:
 /// -beginFile..., -pushFileSamples:count: as often as needed, -finishFile, and always -endFile.
