@@ -268,7 +268,7 @@ const vtt = toVTT(result, { maxChars: 42 });
 const live = toSRT(finals);
 ```
 
-A long sentence is split at word boundaries into subtitles of at most `maxChars` characters (default 80) and `maxDurationMs` (default 7000). The functions return text; write it to a file with the file library your app already uses.
+A long sentence is split at word boundaries into subtitles of at most `maxChars` characters (default 80) and `maxDurationMs` (default 7000): into parts of about the same length, after a comma or a full stop where one is near the middle. The functions return text; write it to a file with the file library your app already uses.
 
 ### Word times
 

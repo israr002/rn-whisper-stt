@@ -62,24 +62,43 @@ function cues(
       continue;
     }
 
-    let first = 0;
-    for (let i = 1; i <= at.length; i++) {
-      const start = at[first]!;
-      const next = at[i];
+    // Words [from, to) as one subtitle if they fit, else as two halves of about the same
+    // length, cut after a comma or a full stop when one is near the middle. Filling each
+    // subtitle to the limit instead would leave a word or two alone at the end of a sentence
+    const emit = (from: number, to: number) => {
+      const start = at[from]!;
+      const last = at[to - 1]!;
       const fits =
-        next !== undefined &&
-        next.to - start.from <= maxChars &&
-        next.word.endMs - start.word.startMs <= maxDurationMs;
-      if (fits) continue;
-      const last = at[i - 1]!;
-      out.push({
-        startMs: start.word.startMs,
-        endMs: last.word.endMs,
-        // Up to the next word, so that closing punctuation stays with its subtitle
-        text: text.slice(first === 0 ? 0 : start.from, next?.from).trim(),
-      });
-      first = i;
-    }
+        last.to - start.from <= maxChars &&
+        last.word.endMs - start.word.startMs <= maxDurationMs;
+      if (fits || to - from === 1) {
+        out.push({
+          startMs: start.word.startMs,
+          endMs: last.word.endMs,
+          // Up to the next word, so that closing punctuation stays with its subtitle
+          text: text.slice(from === 0 ? 0 : start.from, at[to]?.from).trim(),
+        });
+        return;
+      }
+      const length = last.to - start.from;
+      let cut = from + 1;
+      let best = Infinity;
+      for (let i = from + 1; i < to; i++) {
+        const before = at[i - 1]!;
+        const uneven = Math.abs(2 * (before.to - start.from) - length);
+        const between = text.slice(before.from, at[i]!.from);
+        const cost = /[,;:.!?，。、；：！？]\s*$/.test(between)
+          ? uneven - length / 4
+          : uneven;
+        if (cost < best) {
+          best = cost;
+          cut = i;
+        }
+      }
+      emit(from, cut);
+      emit(cut, to);
+    };
+    emit(0, at.length);
   }
 
   // In order, each one visible for a moment, none running into the next

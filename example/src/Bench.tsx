@@ -42,7 +42,10 @@ export type BenchParams = {
   initLanguage?: string;
   /** The same for several, comma-separated: init({ languages }) */
   initLanguages?: string;
-  /** "rules": what transcribeFile() refuses, and what is refused while it runs */
+  /**
+   * "rules": what transcribeFile() refuses, and what is refused while it runs.
+   * "hooks": the hooks screen (src/HooksDemo.tsx) records the file by itself
+   */
   scenario?: string;
 };
 
@@ -94,7 +97,7 @@ async function rules() {
 }
 
 /** iOS: NSUserDefaults `benchResult`. Android: logcat lines "BENCH_RESULT <i>/<n> <chunk>" */
-function report(result: object) {
+export function report(result: object) {
   const json = JSON.stringify(result);
   if (Platform.OS === 'ios') {
     Settings.set({ benchResult: json });

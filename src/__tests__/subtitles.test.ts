@@ -105,6 +105,17 @@ describe('subtitles', () => {
     expect(toVTT([])).toBe('WEBVTT\n\n');
   });
 
+  test('splits a long sentence evenly, at a comma, and leaves no word alone', () => {
+    const text =
+      'Mr. Quilter is the apostle of the middle classes, and we are glad to welcome his gospel.';
+    const srt = toSRT([{ text, words: words(text, 0) }]);
+    const lines = srt.split('\n').filter((line) => /[a-z]/.test(line));
+    expect(lines).toEqual([
+      'Mr. Quilter is the apostle of the middle classes,',
+      'and we are glad to welcome his gospel.',
+    ]);
+  });
+
   test('never lets a subtitle run into the next one', () => {
     const srt = toSRT([
       { text: 'First.', startMs: 0, endMs: 2500 },

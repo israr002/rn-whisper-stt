@@ -76,9 +76,12 @@ type AppProps = {
   freshDownload?: boolean;
   modeIndex?: number;
   prompt?: string;
+  /** Opens the screen written with the hooks (src/HooksDemo.tsx) */
+  onOpenHooks?: () => void;
 };
 
 function App({
+  onOpenHooks,
   prompt = Platform.OS === 'ios'
     ? Settings.get('prompt') || undefined
     : undefined,
@@ -345,6 +348,14 @@ function App({
               <Text style={styles.mode}>Transcribe an audio file</Text>
             </TouchableOpacity>
           )}
+          {onOpenHooks ? (
+            <TouchableOpacity
+              disabled={recording || fileRunning}
+              onPress={onOpenHooks}
+            >
+              <Text style={styles.mode}>The same with hooks</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
         {/* One running transcript: a new paragraph after a pause or a long stretch of speech */}
         <ScrollView
