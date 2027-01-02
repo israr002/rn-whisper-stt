@@ -86,6 +86,7 @@
     "@react-native/babel-preset": "0.78.0",
     "@react-native/eslint-config": "0.78.0",
     "@types/react": "^19.0.0",
+    "@types/react-test-renderer": "^19",
     "del-cli": "^8.0.1",
     "eslint": "^9.39.5",
     "eslint-config-prettier": "^10.1.8",
@@ -96,6 +97,7 @@
     "react": "19.0.0",
     "react-native": "0.78.0",
     "react-native-builder-bob": "^0.44.1",
+    "react-test-renderer": "19.0.0",
     "turbo": "^2.11.10",
     "typescript": "^6.0.3"
   },

@@ -93,6 +93,10 @@ await init({ languages: ['en', 'ru'] }); // both in one model; each sentence's l
 
 ## API
 
+Hooks: `useModel(choice)` returns `{ ready, progress, error }`; `useTranscription(options)` returns `{ text, partial, finals, isRecording, interrupted, error, start, stop, reset }`. Prefer them in components.
+
+Subtitles: `toSRT(source, options?)` and `toVTT(source, options?)` return text from a file result or from final transcript events.
+
 Functions: `downloadModel`, `cancelDownload`, `getModelPath`, `deleteModel`, `modelForLanguage`, `init`, `isInitialized`, `release`, `requestMicrophonePermission`, `startRecording`, `stopRecording`, `isRecording`, `transcribeFile`, `cancelTranscribeFile`, `addTranscriptListener`, `addErrorListener`, `addRecordingStateListener`.
 
 - Transcript event: `{ id, text, isFinal, audioMs, latencyMs, language, words }`. `words` is `[{ text, startMs, endMs }]`, with times counted in the audio recorded since `startRecording()`; use the words of final events.

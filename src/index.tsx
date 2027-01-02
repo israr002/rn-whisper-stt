@@ -4,6 +4,21 @@ import {
   type EmitterSubscription,
 } from 'react-native';
 import NativeTinyAsrRn, { type Spec } from './NativeTinyAsrRn';
+import type { FileWord } from './subtitles';
+
+export {
+  toSRT,
+  toVTT,
+  type FileWord,
+  type SubtitleOptions,
+  type SubtitleSource,
+} from './subtitles';
+export {
+  useModel,
+  useTranscription,
+  type ModelState,
+  type Transcription,
+} from './hooks';
 
 /**
  * TinyASR models (Apache-2.0, https://huggingface.co/TelegramMessenger/TinyASR). A recording uses one
@@ -502,13 +517,6 @@ export type FileOptions = {
   languages?: readonly string[];
   /** Names and terms you expect, separated by commas: see RecordingOptions.prompt. */
   prompt?: string;
-};
-
-/** A word and when it is spoken: in the file, or in a recording's audio. */
-export type FileWord = {
-  text: string;
-  startMs: number;
-  endMs: number;
 };
 
 /** A sentence, or a part of a long one, and where it is in the file. */

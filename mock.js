@@ -136,6 +136,40 @@ function emitterFor(kind) {
 let initialized = false;
 let recording = false;
 
+// One subtitle per segment: enough to check that an app writes or shows subtitles
+function subtitles(source, separator) {
+  const pad = (n, width = 2) => String(n).padStart(width, '0');
+  const clock = (ms) =>
+    `${pad(Math.floor(ms / 3600000))}:${pad(Math.floor(ms / 60000) % 60)}:` +
+    `${pad(Math.floor(ms / 1000) % 60)}${separator}${pad(Math.round(ms) % 1000, 3)}`;
+  return (Array.isArray(source) ? source : source.segments)
+    .map((piece) => {
+      const words = piece.words || [];
+      const startMs = piece.startMs ?? (words[0] ? words[0].startMs : 0);
+      const endMs =
+        piece.endMs ?? (words.length ? words[words.length - 1].endMs : startMs);
+      return { startMs, endMs, text: piece.text };
+    })
+    .map((cue, i) => {
+      const times = `${clock(cue.startMs)} --> ${clock(cue.endMs)}\n${cue.text}\n`;
+      return separator === ',' ? `${i + 1}\n${times}` : times;
+    })
+    .join('\n');
+}
+
+// What useTranscription() returns: the same object every time, so a test can set its fields
+const transcription = {
+  text: '',
+  partial: '',
+  finals: [],
+  isRecording: false,
+  interrupted: false,
+  error: undefined,
+  start: jest.fn(async () => {}),
+  stop: jest.fn(async () => 'Hello there.'),
+  reset: jest.fn(),
+};
+
 module.exports = {
   MODELS,
   modelForLanguage: jest.fn(modelForLanguage),
@@ -189,6 +223,12 @@ module.exports = {
   addTranscriptListener: listenerFor('transcript'),
   addErrorListener: listenerFor('error'),
   addRecordingStateListener: listenerFor('state'),
+
+  toSRT: jest.fn((source) => subtitles(source, ',')),
+  toVTT: jest.fn((source) => `WEBVTT\n\n${subtitles(source, '.')}`),
+
+  useModel: jest.fn(() => ({ ready: true, progress: 1 })),
+  useTranscription: jest.fn(() => transcription),
 
   // Only in the mock: what the library would send during a recording
   emitTranscript: emitterFor('transcript'),
