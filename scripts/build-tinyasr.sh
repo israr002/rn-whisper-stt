@@ -11,7 +11,7 @@ set -euo pipefail
 
 # The model files in src/index.tsx belong to this version: update them together, along with
 # assets/tinylid.bin and the headers in cpp/tinyasr (this script checks those)
-COMMIT=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+COMMIT=82df8aaa266baacd80f54f80459028dd24e55b31
 REPO=https://github.com/dkaraush/tinyasr
 RUST=1.101.0
 IOS_MIN=15.1 # React Native's minimum
